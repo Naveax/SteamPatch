@@ -917,6 +917,9 @@ namespace DepotDownloader
             var filesAfterExclusions = newManifest.Files.AsParallel().Where(f => TestIsFileIncluded(f.FileName)).ToList();
             var allFileNames = new HashSet<string>(filesAfterExclusions.Count);
 
+            if (Config.LowSpace)
+                foreach (var f in filesAfterExclusions) LowSpacePatch.GuardPath(depot.InstallDir, f.FileName);
+
             // Pre-process
             filesAfterExclusions.ForEach(file =>
             {
@@ -984,8 +987,20 @@ namespace DepotDownloader
                 );
             });
 
-            // Check for deleted files if updating the depot.
-            if (depotFilesData.previousManifest != null)
+            // Verify the complete target before recording a successful depot.
+            if (Config.LowSpace)
+            {
+                foreach (var f in files)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    var targetPath = Path.Combine(depot.InstallDir, f.FileName);
+                    if (!Util.FileSHAHash(targetPath).SequenceEqual(f.FileHash))
+                        throw new ContentDownloaderException("Low-space final SHA-1 mismatch: " + targetPath);
+                }
+            }
+
+            // In experimental mode preserve obsolete files until explicit cleanup.
+            if (!Config.LowSpace && depotFilesData.previousManifest != null)
             {
                 var previousFilteredFiles = depotFilesData.previousManifest.Files.AsParallel().Where(f => TestIsFileIncluded(f.FileName)).Select(f => f.FileName).ToHashSet();
 
@@ -1044,13 +1059,30 @@ namespace DepotDownloader
             // This may still exist if the previous run exited before cleanup
             if (File.Exists(fileStagingPath))
             {
+                if (Config.LowSpace)
+                    throw new ContentDownloaderException("Existing staging copy must be recovered before low-space mode.");
                 File.Delete(fileStagingPath);
             }
 
             List<DepotManifest.ChunkData> neededChunks;
             var fi = new FileInfo(fileFinalPath);
             var fileDidExist = fi.Exists;
-            if (!fileDidExist)
+            if (Config.LowSpace)
+            {
+                if (fileDidExist && (fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new ContentDownloaderException("Low-space mode refuses reparse-point files.");
+                var chunks = file.Chunks.OrderBy(c => c.Offset).ToArray();
+                var target = chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
+                var previous = oldManifestFile == null ? [] : oldManifestFile.Chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
+                using var stream = File.Open(fileFinalPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                var missing = LowSpacePatch.Prepare(stream, checked((long)file.TotalSize), target, previous, cts.Token);
+                neededChunks = missing.Select(i => chunks[i]).ToList();
+                var reused = file.TotalSize - (ulong)neededChunks.Sum(c => (long)c.UncompressedLength);
+                lock (depotDownloadCounter) depotDownloadCounter.sizeDownloaded += reused;
+                lock (downloadCounter) downloadCounter.completeDownloadSize -= reused;
+                Console.WriteLine("Low-space: {0}, reused {1} bytes, fetch {2} chunks", fileFinalPath, reused, missing.Count);
+            }
+            else if (!fileDidExist)
             {
                 Console.WriteLine("Pre-allocating {0}", fileFinalPath);
 
@@ -1322,6 +1354,9 @@ namespace DepotDownloader
 
                 // Throw the cancellation exception if requested so that this task is marked failed
                 cts.Token.ThrowIfCancellationRequested();
+                if (Config.LowSpace && (written != chunk.UncompressedLength ||
+                    !System.Security.Cryptography.SHA1.HashData(chunkBuffer.AsSpan(0, written)).AsSpan().SequenceEqual(chunk.ChunkID)))
+                    throw new ContentDownloaderException("Low-space downloaded chunk hash or length mismatch.");
 
                 try
                 {
@@ -1349,6 +1384,7 @@ namespace DepotDownloader
             var remainingChunks = Interlocked.Decrement(ref fileStreamData.chunksToDownload);
             if (remainingChunks == 0)
             {
+                if (Config.LowSpace) fileStreamData.fileStream?.Flush(true);
                 fileStreamData.fileStream?.Dispose();
                 fileStreamData.fileLock.Dispose();
             }

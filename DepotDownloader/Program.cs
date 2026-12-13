@@ -135,6 +135,19 @@ namespace DepotDownloader
             }
 
             ContentDownloader.Config.InstallDirectory = GetParameter<string>(args, "-dir");
+            ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space");
+            if (ContentDownloader.Config.LowSpace)
+            {
+                var dir = ContentDownloader.Config.InstallDirectory;
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) ||
+                    !File.Exists(Path.Combine(dir, ".steampatch-lab")) ||
+                    Path.GetFullPath(dir).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        .Any(p => p.Equals("steamapps", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("-low-space requires an isolated -dir with a .steampatch-lab marker, outside steamapps.");
+                    return 1;
+                }
+            }
 
             ContentDownloader.Config.VerifyAll = HasParameter(args, "-verify-all") || HasParameter(args, "-verify_all") || HasParameter(args, "-validate");
 
@@ -514,6 +527,7 @@ namespace DepotDownloader
             Console.WriteLine("                             prefix file path with `regex:` if you want to match with regex. each file path should be on their own line.");
             Console.WriteLine();
             Console.WriteLine("  -validate                - include checksum verification of files already downloaded");
+            Console.WriteLine("  -low-space               - EXPERIMENTAL: patch existing files directly; requires isolated -dir");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");
             Console.WriteLine("  -cellid <#>              - the overridden CellID of the content server to download from.");
             Console.WriteLine("  -max-downloads <#>       - maximum number of chunks to download concurrently. (default: 8).");

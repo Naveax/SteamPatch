@@ -53,6 +53,22 @@ namespace DepotDownloader
             if (!Loaded)
                 throw new Exception("Saved config before loading");
 
+            if (ContentDownloader.Config.LowSpace)
+            {
+                var temp = Instance.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (var stream = File.Open(temp, FileMode.CreateNew))
+                    {
+                        using (var compressed = new DeflateStream(stream, CompressionMode.Compress, leaveOpen: true))
+                            ProtobufModel.Instance.Serialize(compressed, Instance);
+                        stream.Flush(true);
+                    }
+                    File.Move(temp, Instance.FileName, overwrite: true);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
+                return;
+            }
             using var fs = File.Open(Instance.FileName, FileMode.Create);
             using var ds = new DeflateStream(fs, CompressionMode.Compress);
             ProtobufModel.Instance.Serialize(ds, Instance);
