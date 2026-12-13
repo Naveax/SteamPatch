@@ -235,6 +235,16 @@ namespace DepotDownloader
                     return 1;
                 }
                 ContentDownloader.Config.MemoryBudgetMiB = budget;
+                if (HasParameter(args, "-space-limit-mib"))
+                {
+                    var capText = GetParameter<string>(args, "-space-limit-mib");
+                    if (!long.TryParse(capText, out long cap) || cap < 0 || cap > long.MaxValue / (1024 * 1024))
+                    {
+                        Console.Error.WriteLine("Invalid -space-limit-mib; use nonnegative integer MiB.");
+                        return 1;
+                    }
+                    ContentDownloader.Config.FreeSpaceCapBytes = cap * 1024 * 1024;
+                }
             }
             ContentDownloader.Config.LoginID = HasParameter(args, "-loginid") ? GetParameter<uint>(args, "-loginid") : null;
 
@@ -638,6 +648,7 @@ namespace DepotDownloader
             Console.WriteLine("  -low-space               - EXPERIMENTAL: patch existing files directly; requires isolated -dir");
             Console.WriteLine("  -plan-only               - resolve target and scan local bytes without changing game files");
             Console.WriteLine("  -memory-budget-mib <#>   - estimated transfer working budget, 64-1024 MiB (auto: 64-256)");
+            Console.WriteLine("  -space-limit-mib <#>     - optional downward cap on reported available space for low-space planning");
             Console.WriteLine("  -plan-installed          - scan installed Steam app read-only; -dir is isolated metadata workspace");
             Console.WriteLine("  -lab-finalize-current <sha256> - verify fresh public manifests and finalize a copied ACF only");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");

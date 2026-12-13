@@ -1,4 +1,4 @@
-# SteamPatch V0.11 (experimental lab edition)
+# SteamPatch V0.12 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -117,6 +117,13 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Offline Windows suite 1763 PASS: 18 new public-binding/manifest-comparison cases plus eight final replacement boundary cases using controlled callbacks (changed build/manifest, original/temporary ACF change, pending intent, stash, existing backup and successful replacement). Simulated changed server metadata uses the production comparison and commit functions; no actual Valve-side build change was induced.
 - Actual public CDN regression passed, including seven denied current-handoff cases and current positive app 1007/depot 1004/build 25329704. Actual installed read-only plan app 228980/depot 228983 matched installed and target manifest 8124929965194586177 with zero download estimate and no isolated depot.config creation. No installed game writes.
 - V0.10 exact Windows/Linux CI passed. Production NO-GO remains; live Steam client recognition and commercial game acceptance are not established.
+
+## V0.12 filesystem allocation-aware admission
+- Low-space admission measures the volume allocation unit and available bytes with native Windows APIs or Linux 64-bit statvfs; allocated file bytes come from the Windows file standard information or Linux statx block count. Existing verified dense allocation is credited only in whole allocation units. Sparse/compressed/unknown allocation uses conservative full target allocation. The logical GrowthBytes estimate remains separate from AllocationGrowthBytes.
+- Aggregate admission and per-depot recheck use the same rounded allocation formula with a 64 MiB reserve. STEAMPATCH_SPACE exposes measured and effective free bytes, allocation unit, estimated growth and admission outcome. The optional -space-limit-mib can only reduce the available-space input; it is an admission test/limit, not a real partition quota or an allocation reservation. It does not bound total writes.
+- Windows offline suite 1977 PASS, including 214 new allocation cases (200 randomized 64-bit invariants, actual native volume/file allocation queries, rounding, sparse/unknown, overflow and exact admission boundaries). NTFS allocation unit 4096 bytes.
+- Actual public CDN fixture app 1007/depot 1004: 67,863,136 logical bytes, estimated allocation growth 67,878,912 bytes, reserve 67,108,864 bytes. A 128 MiB effective cap denied before payload, config or pending-intent creation; 130 MiB admitted and installed successfully. Repair, zero-download validation and fresh ACF handoff also passed.
+- V0.11 exact Windows/Linux CI passed. V0.12 Linux native ABI acceptance depends on matching CI. Space estimates assume one underlying volume, and cannot guarantee free space against unrelated writers, nested mount points, filesystem metadata/COW overhead or quota changes. A physically constrained disk, disk-full injection, 300 GiB dense run, and live Steam recognition remain untested.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

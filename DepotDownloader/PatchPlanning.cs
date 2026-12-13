@@ -12,7 +12,7 @@ namespace DepotDownloader
 {
     internal static class PatchPlanning
     {
-        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks);
+        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long AllocationGrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks);
 
         internal static void ValidateManifest(DepotManifest manifest, uint depot, ulong gid)
         {
@@ -53,9 +53,9 @@ namespace DepotDownloader
                         throw new InvalidDataException("File is an ancestor of another manifest path.");
         }
 
-        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token)
+        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token, long allocationUnit)
         {
-            long target = 0, existing = 0, growth = 0, same = 0, compressed = 0;
+            long target = 0, existing = 0, growth = 0, allocation = 0, same = 0, compressed = 0;
             int count = 0, chunks = 0;
             foreach (var f in files)
             {
@@ -71,9 +71,11 @@ namespace DepotDownloader
                 growth = checked(growth + LowSpacePatch.RequiredGrowth(length, size,
                     info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0));
                 count++;
-                if (!scan) continue;
                 using var stream = info.Exists ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
                 if (stream != null) LowSpacePatch.RequireSingleLink(stream);
+                allocation = checked(allocation + DiskBudget.Growth(length, size, stream == null ? 0 : DiskBudget.Allocated(stream),
+                    info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0, allocationUnit));
+                if (!scan) continue;
                 foreach (var c in f.Chunks)
                 {
                     token.ThrowIfCancellationRequested();
@@ -83,7 +85,7 @@ namespace DepotDownloader
                     else compressed = checked(compressed + c.CompressedLength);
                 }
             }
-            return new(target, existing, growth, same, target - same, compressed, count, chunks);
+            return new(target, existing, growth, allocation, same, target - same, compressed, count, chunks);
         }
     }
 }

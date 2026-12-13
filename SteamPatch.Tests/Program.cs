@@ -814,6 +814,43 @@ try
         passed++;
     }
     Console.WriteLine("HANDOFF_COMMIT_BOUNDARY_PASS 8 cases");
+    const long allocationUnit=4096;
+    Check(DiskBudget.Round(0,allocationUnit)==0&&DiskBudget.Round(1,allocationUnit)==4096&&DiskBudget.Round(4097,allocationUnit)==8192,"cluster rounding");passed++;
+    Check(DiskBudget.Growth(0,1,0,false,allocationUnit)==4096,"one byte new file allocates cluster");passed++;
+    Check(DiskBudget.Growth(1,4096,4096,false,allocationUnit)==0,"dense allocated cluster reused");passed++;
+    Check(DiskBudget.Growth(1,4096,0,false,allocationUnit)==4096,"resident data no unallocated credit");passed++;
+    Check(DiskBudget.Growth(4096,4097,4096,false,allocationUnit)==4096,"cluster boundary growth");passed++;
+    Check(DiskBudget.Growth(8192,4096,8192,false,allocationUnit)==0,"shrink no negative credit");passed++;
+    Check(DiskBudget.Growth(8192,8192,4096,false,allocationUnit)==8192,"sparse allocation conservative");passed++;
+    Check(DiskBudget.Growth(8192,8192,8192,true,allocationUnit)==8192,"special allocation conservative");passed++;
+    Check(DiskBudget.Growth(8192,8192,null,false,allocationUnit)==8192,"unknown allocation conservative");passed++;
+    Check(DiskBudget.EffectiveFree(500,100)==100&&DiskBudget.EffectiveFree(100,500)==100&&DiskBudget.EffectiveFree(100,null)==100,"cap only lowers free space");passed++;
+    Check(!DiskBudget.Fits(DiskBudget.Reserve-1,0)&&DiskBudget.Fits(DiskBudget.Reserve,0)&&!DiskBudget.Fits(DiskBudget.Reserve,1)&&DiskBudget.Fits(DiskBudget.Reserve+1,1),"exact admission boundary");passed++;
+    bool allocationOverflow=false;
+    try{DiskBudget.Round(long.MaxValue,allocationUnit);}catch(OverflowException){allocationOverflow=true;}
+    Check(allocationOverflow,"allocation overflow denied");passed++;
+    var diskVolume=DiskBudget.Query(root);
+    Check(diskVolume.FreeBytes>=0&&diskVolume.AllocationUnit>0,"native volume query");passed++;
+    var diskProbe=Path.Combine(root,"allocation-probe.bin");
+    File.WriteAllBytes(diskProbe,Bytes(1024*1024));
+    using(var probe=File.Open(diskProbe,FileMode.Open,FileAccess.Read,FileShare.Read))
+    {
+        var allocated=DiskBudget.Allocated(probe);
+        Check(allocated.HasValue&&allocated.Value>=1024*1024,"native allocation query");
+        Check(DiskBudget.Growth(probe.Length,probe.Length,allocated,false,diskVolume.AllocationUnit)==0,"dense actual allocation reuse");
+        passed++;
+    }
+    for(int round=0;round<200;round++)
+    {
+        long oldSize=rng.NextInt64(0,1L<<40),newSize=rng.NextInt64(0,1L<<40);
+        long unit=1L<<rng.Next(9,17);
+        long oldAllocated=DiskBudget.Round(oldSize,unit);
+        long growth=DiskBudget.Growth(oldSize,newSize,oldAllocated,false,unit);
+        Check(growth==Math.Max(0,DiskBudget.Round(newSize,unit)-oldAllocated)&&growth%unit==0,"64-bit allocation invariant");
+        Check(DiskBudget.Growth(oldSize,newSize,oldAllocated,true,unit)==DiskBudget.Round(newSize,unit),"special growth invariant");
+        passed++;
+    }
+    Console.WriteLine($"DISK_BUDGET_PASS 214 cases unit={diskVolume.AllocationUnit} free={diskVolume.FreeBytes}");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

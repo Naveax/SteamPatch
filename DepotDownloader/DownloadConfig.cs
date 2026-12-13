@@ -34,6 +34,7 @@ namespace DepotDownloader
 
         public int MaxDownloads { get; set; }
         public int MemoryBudgetMiB { get; set; }
+        public long? FreeSpaceCapBytes { get; set; }
         public TransferBudget.Plan TransferPlan { get; set; }
 
         public bool RememberPassword { get; set; }

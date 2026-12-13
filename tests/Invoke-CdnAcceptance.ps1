@@ -33,7 +33,17 @@ try {
         $plan.DownloadUpperBytes -ne 67863136 -or $plan.CompressedUpperBytes -ne 24251776 -or $plan.GrowthBytes -ne 67863136) { throw 'Empty plan mismatch' }
     if (Test-Path (Join-Path $lab 'steamclient.dll')) { throw 'Plan created payload' }
     if (Test-Path (Join-Path $lab '.DepotDownloader/depot.config')) { throw 'Plan changed installed config' }
-    $output = Invoke-Engine $args1
+    $denied = Invoke-Engine ($args1+@('-space-limit-mib','128')) 1
+    if($denied -notmatch 'Insufficient aggregate free space' -or $denied -notmatch '"Fits":false'){throw 'Expected allocation admission denial'}
+    if((Test-Path (Join-Path $lab 'steamclient.dll')) -or (Test-Path (Join-Path $lab '.DepotDownloader/depot.config')) -or
+        @(Get-ChildItem (Join-Path $lab '.DepotDownloader') -Filter 'pending-*.json').Count -ne 0){throw 'Denied admission created payload/config/journal'}
+    $output = Invoke-Engine ($args1+@('-space-limit-mib','130'))
+    $spaceLine=@($output -split '\r?\n' | Where-Object { $_ -like 'STEAMPATCH_SPACE *' })
+    if($spaceLine.Count -ne 1){throw 'Expected allocation record'}
+    $space=$spaceLine[0].Substring(16)|ConvertFrom-Json
+    if(!$space.Fits -or $space.EffectiveFreeBytes -ne 130MB -or $space.AllocationGrowthBytes -lt 67863136 -or
+        $space.AllocationGrowthBytes+$space.ReserveBytes -gt $space.EffectiveFreeBytes){throw 'Allocation admission mismatch'}
+    Write-Output "CDN_DISK_BUDGET_PASS growth=$($space.AllocationGrowthBytes) unit=$($space.AllocationUnit) cap=$($space.EffectiveFreeBytes)"
     $budgetLine = @($output -split '\r?\n' | Where-Object { $_ -like 'STEAMPATCH_BUDGET *' })
     if ($budgetLine.Count -ne 1) { throw 'Expected transfer budget record' }
     $budget = $budgetLine[0].Substring(18) | ConvertFrom-Json

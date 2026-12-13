@@ -782,10 +782,13 @@ namespace DepotDownloader
                         Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
                     return;
                 }
-                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token);
-                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(scanRoot))).AvailableFreeSpace;
-                const long reserve = 64L * 1024 * 1024;
-                bool fits = free >= checked(estimate.GrowthBytes + reserve);
+                var volume = DiskBudget.Query(scanRoot);
+                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit);
+                long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
+                const long reserve = DiskBudget.Reserve;
+                bool fits = DiskBudget.Fits(free, estimate.AllocationGrowthBytes);
+                Console.WriteLine("STEAMPATCH_SPACE " + System.Text.Json.JsonSerializer.Serialize(new
+                { AllocationUnit = volume.AllocationUnit, PhysicalFreeBytes = volume.FreeBytes, EffectiveFreeBytes = free, estimate.AllocationGrowthBytes, ReserveBytes = reserve, Fits = fits }));
                 if (Config.PlanOnly)
                 {
                     Console.WriteLine("STEAMPATCH_PLAN " + System.Text.Json.JsonSerializer.Serialize(new
@@ -802,6 +805,9 @@ namespace DepotDownloader
                         estimate.TargetBytes,
                         estimate.ExistingBytes,
                         estimate.GrowthBytes,
+                        estimate.AllocationGrowthBytes,
+                        AllocationUnit = volume.AllocationUnit,
+                        PhysicalFreeBytes = volume.FreeBytes,
                         estimate.SamePositionBytes,
                         estimate.DownloadUpperBytes,
                         estimate.CompressedUpperBytes,
@@ -1120,17 +1126,20 @@ namespace DepotDownloader
             if (Config.LowSpace)
             {
                 long growth = 0;
+                var volume = DiskBudget.Query(depot.InstallDir);
                 foreach (var f in files)
                 {
                     LowSpacePatch.GuardPath(depot.InstallDir, f.FileName);
                     var info = new FileInfo(Path.Combine(depot.InstallDir, f.FileName));
-                    growth = checked(growth + LowSpacePatch.RequiredGrowth(info.Exists ? info.Length : 0,
-                        checked((long)f.TotalSize), info.Exists && (info.Attributes & FileAttributes.SparseFile) != 0));
+                    using var stream = info.Exists ? File.Open(info.FullName, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                    if (stream != null) LowSpacePatch.RequireSingleLink(stream);
+                    growth = checked(growth + DiskBudget.Growth(info.Exists ? info.Length : 0, checked((long)f.TotalSize),
+                        stream == null ? 0 : DiskBudget.Allocated(stream), info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0, volume.AllocationUnit));
                 }
-                const long reserve = 64L * 1024 * 1024;
-                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(depot.InstallDir))).AvailableFreeSpace;
-                Console.WriteLine("Low-space preflight: growth {0} bytes, reserve {1}, free {2}", growth, reserve, free);
-                if (free < checked(growth + reserve)) throw new ContentDownloaderException("Insufficient free space for file growth and safety reserve.");
+                const long reserve = DiskBudget.Reserve;
+                long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
+                Console.WriteLine("Low-space allocation preflight: growth {0} bytes, reserve {1}, free {2}", growth, reserve, free);
+                if (!DiskBudget.Fits(free, growth)) throw new ContentDownloaderException("Insufficient free space for allocation growth and safety reserve.");
             }
             CrossFileIndex crossFile = null;
             if (Config.LowSpace && depotFilesData.previousManifest != null)
