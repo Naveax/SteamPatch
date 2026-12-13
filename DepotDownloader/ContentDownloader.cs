@@ -779,15 +779,32 @@ namespace DepotDownloader
                     if (!Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original)).Equals(Config.CurrentHandoffDigest, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Original ACF digest mismatch.");
                     overlay = LabOverlay.Resolve(root, binding.App, binding.Build, original, depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest), true);
-                    if (overlay.Overlay)
+                }
+                else if (Config.PlanOnly && Config.PlanSourceDirectory != null &&
+                    depotsToDownload.SelectMany(d => d.filteredFiles).GroupBy(f => Path.GetFullPath(Path.Combine(root, f.FileName)),
+                        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                        .Any(g => g.Count() > 1 && g.Any(f => !f.Flags.HasFlag(EDepotFileFlag.Directory))))
+                {
+                    var manifests = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
+                    var app = depotsToDownload[0].depotDownloadInfo.AppId;
+                    if (Config.PlanInstalledDepots.Count != manifests.Count ||
+                        manifests.Any(m => !Config.PlanInstalledDepots.TryGetValue(m.Key, out var gid) || gid != m.Value.ManifestGID) ||
+                        depotsToDownload.Any(d => d.depotDownloadInfo.AppId != app || !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Overlay update requires independently established target ownership.");
+                    var installed = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => g.AppId == app && Directory.Exists(g.Directory)).ToArray();
+                    if (installed.Length != 1 || !string.Equals(installed[0].Directory, Config.PlanSourceDirectory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                        throw new InvalidDataException("Original Steam installation differs from plan.");
+                    var original = HandoffCommit.ReadProtected(Path.Combine(installed[0].Library, "steamapps", $"appmanifest_{app}.acf"));
+                    overlay = LabOverlay.Resolve(root, app, Config.PlanInstalledBuild, original, manifests, true);
+                }
+                if (overlay?.Overlay == true)
+                {
+                    foreach (var d in depotsToDownload)
                     {
-                        foreach (var d in depotsToDownload)
-                        {
-                            var selected = overlay.Files.Where(c => c.Depot == d.depotDownloadInfo.DepotId).Select(c => c.File).ToHashSet();
-                            d.filteredFiles.RemoveAll(f => !selected.Contains(f));
-                        }
-                        LabOverlay.Report(overlay);
+                        var selected = overlay.Files.Where(c => c.Depot == d.depotDownloadInfo.DepotId).Select(c => c.File).ToHashSet();
+                        d.filteredFiles.RemoveAll(f => !selected.Contains(f));
                     }
+                    LabOverlay.Report(overlay);
                 }
                 var all = depotsToDownload.SelectMany(d => d.filteredFiles).ToArray();
                 var scanRoot = Config.PlanOnly && Config.PlanSourceDirectory != null ? Config.PlanSourceDirectory : root;

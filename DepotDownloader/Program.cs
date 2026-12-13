@@ -21,6 +21,24 @@ namespace DepotDownloader
 
         static async Task<int> Main(string[] args)
         {
+#if STEAMPATCH_DESKTOP
+            if (args.Length == 0 || (args.Length == 1 && args[0] == "--desktop-selftest"))
+                return DesktopApp.Run(args.Length != 0);
+            if (args.Length > 0 && args[0] == "--desktop-worker")
+            {
+                DesktopProtocol.Worker = true;
+                args = args.Skip(1).ToArray();
+                if (args.Length == 1 && args[0] == "--desktop-protocol-selftest")
+                {
+                    using var generator = new QRCoder.QRCodeGenerator();
+                    using var data = generator.CreateQrCode("https://example.invalid/steampatch-selftest", QRCoder.QRCodeGenerator.ECCLevel.L);
+                    using var png = new QRCoder.PngByteQRCode(data);
+                    Console.WriteLine("STEAMPATCH_UI_QR " + Convert.ToBase64String(png.GetGraphic(6)));
+                    Console.WriteLine("STEAMPATCH_UI_AUTH_OK");
+                    return 0;
+                }
+            }
+#endif
             if (args.Length > 0 && args[0] == "--lab-verify-handoff")
             {
                 if (args.Length != 4 || !uint.TryParse(args[2], out var auditApp) || auditApp == 0) return 1;

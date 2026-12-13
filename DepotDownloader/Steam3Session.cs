@@ -516,6 +516,9 @@ namespace DepotDownloader
                         logonDetails.Password = null;
                         logonDetails.AccessToken = result.RefreshToken;
 
+#if STEAMPATCH_DESKTOP
+                        if (DesktopProtocol.Worker) Console.WriteLine("STEAMPATCH_UI_AUTH_OK");
+#endif
                         if (result.NewGuardData != null)
                         {
                             AccountSettingsStore.Instance.GuardData[result.AccountName] = result.NewGuardData;
@@ -706,6 +709,16 @@ namespace DepotDownloader
 
         private static void DisplayQrCode(string challengeUrl)
         {
+#if STEAMPATCH_DESKTOP
+            if (DesktopProtocol.Worker)
+            {
+                using var generator = new QRCodeGenerator();
+                using var data = generator.CreateQrCode(challengeUrl, QRCodeGenerator.ECCLevel.L);
+                using var png = new PngByteQRCode(data);
+                Console.WriteLine("STEAMPATCH_UI_QR " + Convert.ToBase64String(png.GetGraphic(6)));
+                return;
+            }
+#endif
             // Encode the link as a QR code
             using var qrGenerator = new QRCodeGenerator();
             var qrCodeData = qrGenerator.CreateQrCode(challengeUrl, QRCodeGenerator.ECCLevel.L);

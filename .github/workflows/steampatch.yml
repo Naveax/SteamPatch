@@ -40,6 +40,24 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./gui/SteamPatch.ps1 -SelfTest
+      - name: Windows single-executable desktop smoke test
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'steampatch-desktop'
+          dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -r win-x64 --self-contained true -p:SteamPatchDesktop=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None --nologo -warnaserror -o $dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem -LiteralPath $dist -File)
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'SteamPatch.exe') { throw 'Expected exactly one desktop EXE.' }
+          $out = Join-Path $env:RUNNER_TEMP 'steampatch-desktop-smoke.txt'
+          $p = Start-Process -FilePath $files[0].FullName -ArgumentList '--desktop-selftest' -RedirectStandardOutput $out -RedirectStandardError ($out+'.err') -PassThru
+          $null = $p.Handle
+          if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Desktop smoke timeout.' }
+          if ($null -eq $p.ExitCode) { throw 'Desktop exit code unavailable.' }
+          Get-Content $out
+          Get-Content ($out+'.err')
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          if ((Get-Content $out -Raw) -notmatch 'STEAMPATCH_DESKTOP_SELFTEST_PASS') { throw 'Desktop acceptance marker missing.' }
       - name: Windows friend launcher smoke test
         if: runner.os == 'Windows'
         shell: powershell
