@@ -27,6 +27,12 @@ namespace DepotDownloader
                 try { return LabAudit.Verify(args[1], auditApp, args[3]); }
                 catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length > 0 && args[0] == "--live-preflight")
+            {
+                if (args.Length != 2 || !uint.TryParse(args[1], out var inspectApp) || inspectApp == 0) return 1;
+                try { return LivePreflight.Inspect(inspectApp, SteamLibrary.DefaultRoot()); }
+                catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--prepare-installed-copy")
             {
                 if (args.Length != 3 || !uint.TryParse(args[1], out var copyApp) || copyApp == 0) return 1;

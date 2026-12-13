@@ -10,3 +10,5 @@
 **Bu paket mevcut Steam oyununu güncellemez.** Steam istemcisi entegrasyonu henüz kabul edilmedi. Oyunun tek kopyasında yazma denemesi yapma. Demo yalnızca kendi geçici klasörüne yazar; başarılı olursa temizler, başarısız olursa inceleme için korur. 65 MiB alan sınırı gerçek disk kotası değildir.
 
 Lisans GPL-2.0; ilgili kaynak kodu paket içindeki source.zip dosyasındadır. SteamKit ve diğer bağımlılıklar NuGet üzerinden kaynak proje tarafından çözülür.
+
+Seçenek 4: Steam kapalıyken gerçek kurulumun salt okunur ön kontrolü. Bu işlem güncelleme izni vermez ve oyun dosyalarına yazmaz.

@@ -1,4 +1,4 @@
-# SteamPatch V0.20 (experimental lab edition)
+# SteamPatch V0.21 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -183,6 +183,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - New --lab-verify-handoff LAB APP ORIGINAL_ACF_SHA256 command checks a completed isolated lab without modifying any files or authenticating to Steam. Requires an existing exclusive cooperative lock, original backup digest, exact prior/current depot membership, completed ACF counters and build, matching local depot config, protected manifest SHA1 sidecars, non-overlapping payload paths and full file SHA1. Rechecks metadata bytes and absence of pending records. Local cached manifests and sidecars are not fresh authenticated Steam metadata; the audit is not an atomic snapshot, client launch acceptance or live-library safety proof.
 - Integrated actual public CDN acceptance passed, including two positive audits and four denials (wrong backup digest, modified payload, modified cached manifest checksum, pending journal). File hashes and inventory unchanged by successful and rejected audit, restored fixture accepted. Verified 5 files / 25,781,643 bytes.
 - V0.19 account acceptance fixture CI passed. Actual Stick Fight QR session exited without verified repair or handoff; existing disposable copy and corrected local launcher retained. Commercial-game acceptance is still pending account-holder approval. No live game writes.
+
+## V0.21 live-library read-only preflight
+- New --live-preflight APP and launcher option 4 inspect an existing Steam installation without writing files. Requires Steam client processes absent at both boundaries, unique non-overlapping installation, protected ACF bytes, strict installed depot IDs, supported public branch/state, completed download/staging counters, no target staging or local recovery entries, and unchanged ACF bytes. Reports volume free bytes and allocation unit. Explicitly reports MutationAuthorized=false.
+- Actual installed Stick Fight app 674940: active client denied, graceful shutdown accepted, two depots and build 24952802 verified, ACF SHA256 unchanged, client restarted. Initial overly strict zero-counter policy rejected a completed real installation; fixed to accept matching historical completed counters. This is a read-only observation, not exclusive Steam lifecycle ownership, payload validation, or live update permission. It does not guarantee no arbitrary game process or future Steam restart.
+- V0.20 exact Windows/Linux CI succeeded. The separate commercial-game repair fixture remains damaged only in the disposable copy and has no verified authenticated handoff. Account approval still required.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

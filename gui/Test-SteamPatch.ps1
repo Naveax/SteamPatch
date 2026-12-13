@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Menu','Plan','Demo','Rehearsal','Resume','SelfTest')][string]$Action='Menu',
+    [ValidateSet('Menu','Plan','Demo','Rehearsal','Resume','LivePreflight','SelfTest')][string]$Action='Menu',
     [uint32]$AppId=0,
     [string]$LabDirectory,
     [switch]$Anonymous
@@ -114,6 +114,13 @@ if($Action -eq 'SelfTest'){
     }finally{Remove-Item -LiteralPath $lab -Recurse -Force}
     return
 }
+function Invoke-LivePreflight([uint32]$id){
+    if($id -eq 0){throw 'AppId gerekli.'}
+    Write-Host 'Bu kontrol salt okunurdur. Steam kapali olmalidir. Oyun guncellemesi yapilmaz.'
+    & $engine --live-preflight $id
+    if($LASTEXITCODE -ne 0){throw 'Canli kutuphane onkosulu saglanmadi.'}
+}
+if($Action -eq 'LivePreflight'){Invoke-LivePreflight $AppId;return}
 if($Action -eq 'Rehearsal'){Invoke-Rehearsal $AppId '';return}
 if($Action -eq 'Resume'){if(!$LabDirectory){throw 'LabDirectory gerekli.'};Invoke-Rehearsal 0 $LabDirectory;return}
 if($Action -eq 'Demo'){Invoke-Demo;return}
@@ -122,14 +129,16 @@ Write-Host 'SteamPatch - deneysel test surumu'
 Write-Host '1) Kurulu oyunu tara (Steam QR girisi; salt okunur)'
 Write-Host '2) Izole gercek CDN guncelleme demosu'
 Write-Host '3) Kucuk kurulu oyunun kopyasini guncelle (QR, en fazla 2 GiB)'
+Write-Host '4) Canli Steam kurulumu on kontrolu (Steam kapali, salt okunur)'
 Write-Host '0) Cikis'
 $choice=Read-Host 'Secim'
 if($choice -eq '2'){Invoke-Demo;return}
-if($choice -notin @('1','3')){return}
+if($choice -notin @('1','3','4')){return}
 $games=@(Get-Inventory)
 if($games.Count -eq 0){throw 'Kurulu Steam oyunu bulunamadi.'}
 for($i=0;$i -lt $games.Count;$i++){Write-Host ('{0}) {1} [{2}]' -f ($i+1),$games[$i].Name,$games[$i].AppId)}
 $selected=0
 if(![int]::TryParse((Read-Host 'Oyun numarasi'),[ref]$selected) -or $selected -lt 1 -or $selected -gt $games.Count){throw 'Gecersiz secim.'}
 if($choice -eq '3'){Invoke-Rehearsal ([uint32]$games[$selected-1].AppId) '';return}
+if($choice -eq '4'){Invoke-LivePreflight ([uint32]$games[$selected-1].AppId);return}
 Invoke-Plan ([uint32]$games[$selected-1].AppId)
