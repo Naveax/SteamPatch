@@ -3,6 +3,9 @@
 
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 
 namespace DepotDownloader
@@ -22,6 +25,20 @@ namespace DepotDownloader
             if (receipt == null || receipt.App != app || receipt.Depot != depot || receipt.Target != target)
                 throw new InvalidDataException("Pending low-space transaction targets a different manifest; resume its exact manifest first.");
             return receipt;
+        }
+
+        internal static void RequireCompatibleSet(string root, IEnumerable<PatchReceipt> targets)
+        {
+            var expected = targets.ToDictionary(t => t.Depot);
+            foreach (var path in Directory.EnumerateFiles(root, "pending-*.json"))
+            {
+                var name = Path.GetFileNameWithoutExtension(path);
+                if (!uint.TryParse(name.AsSpan("pending-".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
+                    name != $"pending-{id}" || !expected.TryGetValue(id, out var target))
+                    throw new InvalidDataException("Unresolved pending depot outside this update; resume it before starting another.");
+                if (Read(root, target.App, target.Depot, target.Target) == null)
+                    throw new InvalidDataException("Pending receipt disappeared during preflight.");
+            }
         }
 
         internal static void Begin(string root, PatchReceipt receipt)

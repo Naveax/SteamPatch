@@ -23,6 +23,9 @@ namespace DepotDownloader
 
         public bool VerifyAll { get; set; }
         public bool LowSpace { get; set; }
+        public bool PlanOnly { get; set; }
+        public string PlanSourceDirectory { get; set; }
+        public ulong PlanInstalledBuild { get; set; }
         public uint SteamSource { get; set; }
 
         public int MaxDownloads { get; set; }

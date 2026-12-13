@@ -1,4 +1,4 @@
-# SteamPatch V0.3 (experimental lab edition)
+# SteamPatch V0.4 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -48,6 +48,18 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Real public depot 228989 transition: 5753583882400741046 -> 2779919052309208394, 25,781,401 bytes downloaded uncompressed; 242 bytes reused; final SHA-1 validation passed. Both manifests are authorized anonymous content; not a commercial game acceptance.
 - Reproducible optional CDN acceptance: powershell -NoProfile -File tests/Invoke-CdnAcceptance.ps1 (downloads public test data, never executes it, deletes only its unique temporary fixture).
 - NuGet vulnerability scan of app and test project reported no vulnerable packages at scan time; not an independent security audit.
+
+## V0.4 planning and acceptance
+- -plan-only resolves the selected Steam depot manifests, verifies chunk hashes at existing target positions, and emits a STEAMPATCH_PLAN JSON record. Manifest IDs are decimal strings to retain 64-bit precision in JSON consumers. It may create/update the isolated metadata cache and lock, but does not create or alter game payloads, installed depot configuration, or pending journals.
+- -plan-installed scans an existing installed game read-only with -dir pointing to a separate marked metadata workspace. It defaults to the installed depot set and branch; explicit selected depots must belong to that installed record. Stale records whose game directories are absent are ignored; multiple existing matches are rejected. No live appmanifest writes, no free-license acquisition in plan mode. Read-only scans are not a stable snapshot if another process modifies the game.
+- Estimates are conservative: same-position verified bytes, manifest compressed payload upper bound for remaining blocks, positive file growth plus a 64 MiB reserve. Moved/cross-file reuse can reduce network requirements; protocol retries and filesystem allocation behavior can increase actual usage. Sparse/compressed files are conservatively counted at their full target size. Fits is not a disk-space reservation.
+- Preflight validates manifest identity and unencrypted filenames, file hashes, complete chunk coverage, 16 MiB per-block cap, overlapping/ancestor path conflicts, links, existing file handles, pending depot compatibility, and aggregate growth across all selected depots before new journal/config/payload mutation. Conflicting depot file overlays are deliberately rejected. Existing pending receipts are preserved.
+- Cached manifests and checksum sidecars are staged and replaced rather than overwritten in place; a torn pair fails checksum validation. The local sidecar is not a cryptographic proof of Valve provenance.
+- Local Windows offline regression count 1050; added invalid block, pending set and junction tests. Linux symlink acceptance depends on CI.
+- CDN acceptance passed empty, unchanged and damaged-file plans. Empty: 67,863,136 target/growth bytes, 24,251,776 compressed upper bound; unchanged: zero download and growth; one damaged block: 1,048,576 expanded / 443,088 compressed upper bound, zero growth. Actual repair matched the estimate. Plan preserved payload/config and pending state.
+- Installed read-only acceptance: public app 228980 depot 228983, 19,265,607 bytes / 20 chunks, zero growth/download, original ACF and source hashes unchanged. Only isolated metadata was used.
+- Dense 50 GiB test: 53,687,091,200 bytes, 512 changed 4 MiB blocks (2 GiB). Creation 23.725 s; scan/planning 95.468 s; patch plus full target revalidation 203.574 s; peak process working set 46,661,632 bytes; process CPU 32.312 s including fixture generation. Non-sparse, non-compressed, repeated synthetic source block, local payload simulation (not a CDN/network measurement). Fixture deleted after acceptance.
+- Windows launcher defaults to planning and can select installed read-only scan. It is a basic launcher, not yet the final graphical application.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

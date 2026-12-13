@@ -1,0 +1,89 @@
+// This file is subject to the terms and conditions defined
+// in file 'LICENSE', which is part of this source code package.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using SteamKit2;
+
+namespace DepotDownloader
+{
+    internal static class PatchPlanning
+    {
+        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks);
+
+        internal static void ValidateManifest(DepotManifest manifest, uint depot, ulong gid)
+        {
+            if (manifest == null || manifest.DepotID != depot || manifest.ManifestGID != gid || manifest.FilenamesEncrypted)
+                throw new InvalidDataException("Manifest identity or filename state mismatch.");
+        }
+
+        internal static void ValidatePaths(string root, IEnumerable<DepotManifest.FileData> files)
+        {
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var paths = new Dictionary<string, bool>(comparer);
+            foreach (var f in files)
+            {
+                LowSpacePatch.GuardPath(root, f.FileName);
+                if (!string.IsNullOrEmpty(f.LinkTarget)) throw new InvalidDataException("Manifest links are not supported in low-space mode.");
+                var path = Path.GetFullPath(Path.Combine(root, f.FileName));
+                bool dir = f.Flags.HasFlag(EDepotFileFlag.Directory);
+                if (!paths.TryAdd(path, dir) && (!dir || !paths[path]))
+                    throw new InvalidDataException("Duplicate or conflicting manifest path: " + f.FileName);
+                if (dir)
+                {
+                    if (File.Exists(path)) throw new InvalidDataException("Directory conflicts with existing file.");
+                    continue;
+                }
+                if (Directory.Exists(path)) throw new InvalidDataException("File conflicts with existing directory.");
+                if (f.FileHash == null || f.FileHash.Length != 20) throw new InvalidDataException("Invalid file hash.");
+                LowSpacePatch.ValidateBlocks(checked((long)f.TotalSize), f.Chunks.OrderBy(c => c.Offset)
+                    .Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray());
+                if (File.Exists(path))
+                {
+                    using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    LowSpacePatch.RequireSingleLink(stream);
+                }
+            }
+            foreach (var path in paths.Keys)
+                for (var parent = Path.GetDirectoryName(path); !string.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+                    if ((paths.TryGetValue(parent, out var dir) && !dir) || File.Exists(parent))
+                        throw new InvalidDataException("File is an ancestor of another manifest path.");
+        }
+
+        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token)
+        {
+            long target = 0, existing = 0, growth = 0, same = 0, compressed = 0;
+            int count = 0, chunks = 0;
+            foreach (var f in files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (f.Flags.HasFlag(EDepotFileFlag.Directory)) continue;
+                var path = Path.Combine(root, f.FileName);
+                var info = new FileInfo(path);
+                long length = info.Exists ? info.Length : 0;
+                long size = checked((long)f.TotalSize);
+                target = checked(target + size);
+                existing = checked(existing + length);
+                // Compressed and sparse existing files may allocate more on rewrite.
+                growth = checked(growth + LowSpacePatch.RequiredGrowth(length, size,
+                    info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0));
+                count++;
+                if (!scan) continue;
+                using var stream = info.Exists ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                if (stream != null) LowSpacePatch.RequireSingleLink(stream);
+                foreach (var c in f.Chunks)
+                {
+                    token.ThrowIfCancellationRequested();
+                    chunks++;
+                    var b = new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID);
+                    if (stream != null && LowSpacePatch.Matches(stream, b, b.Offset)) same = checked(same + b.Length);
+                    else compressed = checked(compressed + c.CompressedLength);
+                }
+            }
+            return new(target, existing, growth, same, target - same, compressed, count, chunks);
+        }
+    }
+}

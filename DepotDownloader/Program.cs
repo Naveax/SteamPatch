@@ -154,7 +154,14 @@ namespace DepotDownloader
             }
 
             ContentDownloader.Config.InstallDirectory = GetParameter<string>(args, "-dir");
-            ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space");
+            var planInstalled = HasParameter(args, "-plan-installed");
+            ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled;
+            ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space") || ContentDownloader.Config.PlanOnly;
+            if (ContentDownloader.Config.PlanOnly && ContentDownloader.Config.RememberPassword)
+            {
+                Console.Error.WriteLine("Plan-only does not allow persistent credentials.");
+                return 1;
+            }
             ContentDownloader.Config.SteamSource = GetParameter<uint>(args, "-steam-source", 0);
 
             if (ContentDownloader.Config.LowSpace)
@@ -220,6 +227,11 @@ namespace DepotDownloader
 
             var pubFile = GetParameter(args, "-pubfile", ContentDownloader.INVALID_MANIFEST_ID);
             var ugcId = GetParameter(args, "-ugc", ContentDownloader.INVALID_MANIFEST_ID);
+            if (ContentDownloader.Config.LowSpace && (pubFile != ContentDownloader.INVALID_MANIFEST_ID || ugcId != ContentDownloader.INVALID_MANIFEST_ID))
+            {
+                Console.Error.WriteLine("Low-space and plan-only require app depots, not Workshop or web downloads.");
+                return 1;
+            }
             if (pubFile != ContentDownloader.INVALID_MANIFEST_ID)
             {
                 #region Pubfile Downloading
@@ -298,7 +310,22 @@ namespace DepotDownloader
             {
                 #region App downloading
 
-                var branch = GetParameter<string>(args, "-branch") ?? GetParameter<string>(args, "-beta") ?? ContentDownloader.DEFAULT_BRANCH;
+                SteamLibrary.InstalledGame installedGame = null;
+                if (planInstalled)
+                {
+                    var matches = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => g.AppId == appId && Directory.Exists(g.Directory) && g.Depots.Count > 0).ToArray();
+                    if (matches.Length != 1 || !Directory.Exists(matches[0].Directory) || matches[0].Depots.Count == 0)
+                    {
+                        Console.Error.WriteLine("Installed app must have a unique existing game folder and installed depot set.");
+                        return 1;
+                    }
+                    installedGame = matches[0];
+                    LowSpacePatch.GuardPath(installedGame.Directory, "steampatch-probe");
+                    ContentDownloader.Config.PlanSourceDirectory = installedGame.Directory;
+                    ContentDownloader.Config.PlanInstalledBuild = installedGame.BuildId;
+                    Console.WriteLine("Installed app planning: read-only source, metadata stays in the isolated -dir.");
+                }
+                var branch = GetParameter<string>(args, "-branch") ?? GetParameter<string>(args, "-beta") ?? installedGame?.Branch ?? ContentDownloader.DEFAULT_BRANCH;
                 ContentDownloader.Config.BetaPassword = GetParameter<string>(args, "-branchpassword") ?? GetParameter<string>(args, "-betapassword");
 
                 if (!string.IsNullOrEmpty(ContentDownloader.Config.BetaPassword) && string.IsNullOrEmpty(branch))
@@ -343,6 +370,16 @@ namespace DepotDownloader
 
                 var depotIdList = GetParameterList<uint>(args, "-depot");
                 var manifestIdList = GetParameterList<ulong>(args, "-manifest");
+                if (installedGame != null)
+                {
+                    if (depotIdList.Count == 0 && manifestIdList.Count == 0)
+                        depotIdList.AddRange(installedGame.Depots.Keys.OrderBy(id => id));
+                    if (depotIdList.Count == 0 || depotIdList.Any(id => !installedGame.Depots.ContainsKey(id)))
+                    {
+                        Console.Error.WriteLine("Installed planning accepts only depots in the installed app record.");
+                        return 1;
+                    }
+                }
                 if (manifestIdList.Count > 0)
                 {
                     if (depotIdList.Count != manifestIdList.Count)
@@ -567,6 +604,8 @@ namespace DepotDownloader
             Console.WriteLine();
             Console.WriteLine("  -validate                - include checksum verification of files already downloaded");
             Console.WriteLine("  -low-space               - EXPERIMENTAL: patch existing files directly; requires isolated -dir");
+            Console.WriteLine("  -plan-only               - resolve target and scan local bytes without changing game files");
+            Console.WriteLine("  -plan-installed          - scan installed Steam app read-only; -dir is isolated metadata workspace");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");
             Console.WriteLine("  -cellid <#>              - the overridden CellID of the content server to download from.");
             Console.WriteLine("  -max-downloads <#>       - maximum number of chunks to download concurrently. (default: 8).");

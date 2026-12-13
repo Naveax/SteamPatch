@@ -20,7 +20,24 @@ try {
     New-Item -ItemType File -Path (Join-Path $lab '.steampatch-lab') | Out-Null
     Set-Location $lab
     $args1 = @('-app','1007','-depot','1004','-manifest','7604377918839582995','-dir',$lab,'-low-space','-max-downloads','4')
+    $planArgs = @('-app','1007','-depot','1004','-manifest','7604377918839582995','-dir',$lab,'-plan-only')
+    function Read-Plan {
+        $output = Invoke-Engine $planArgs
+        $line = @($output -split '?
+' | Where-Object { $_ -like 'STEAMPATCH_PLAN *' })
+        if ($line.Count -ne 1) { throw 'Expected one plan' }
+        return ($line[0].Substring(16) | ConvertFrom-Json)
+    }
+    $plan = Read-Plan
+    if ($plan.Depots[0].ManifestId -ne '7604377918839582995' -or $plan.TargetBytes -ne 67863136 -or
+        $plan.DownloadUpperBytes -ne 67863136 -or $plan.CompressedUpperBytes -ne 24251776 -or $plan.GrowthBytes -ne 67863136) { throw 'Empty plan mismatch' }
+    if (Test-Path (Join-Path $lab 'steamclient.dll')) { throw 'Plan created payload' }
+    if (Test-Path (Join-Path $lab '.DepotDownloader/depot.config')) { throw 'Plan changed installed config' }
     $null = Invoke-Engine $args1
+    $configHash = (Get-FileHash (Join-Path $lab '.DepotDownloader/depot.config') -Algorithm SHA256).Hash
+    $plan = Read-Plan
+    if ($plan.DownloadUpperBytes -ne 0 -or $plan.GrowthBytes -ne 0 -or $plan.SamePositionBytes -ne 67863136) { throw 'No-op plan mismatch' }
+    if ((Get-FileHash (Join-Path $lab '.DepotDownloader/depot.config') -Algorithm SHA256).Hash -ne $configHash) { throw 'Plan changed config' }
     $meta = Join-Path $lab '.DepotDownloader'
     $acf = Join-Path $meta 'appmanifest_1007.acf'
     [IO.File]::WriteAllText($acf,'"AppState" { "appid" "1007" "name" "Fixture" "installdir" "Fixture" "buildid" "10" "StateFlags" "6" "InstalledDepots" { "1004" { "manifest" "1" "size" "1" } } }')
@@ -34,6 +51,11 @@ try {
         $stream.Position=12345; $b=$stream.ReadByte(); $stream.Position=12345
         $stream.WriteByte([byte]($b -bxor 255)); $stream.Flush($true)
     } finally { $stream.Dispose() }
+    $damagedHash = (Get-FileHash $dll -Algorithm SHA256).Hash
+    $plan = Read-Plan
+    if ($plan.DownloadUpperBytes -ne 1048576 -or $plan.CompressedUpperBytes -ne 443088 -or $plan.GrowthBytes -ne 0) { throw 'Repair plan mismatch' }
+    if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne $damagedHash -or !(Test-Path $pending)) { throw 'Plan mutated file or journal' }
+    Write-Output 'THREE_PLAN_SCENARIOS_PASS'
     $output = Invoke-Engine $args1
     if ($output -notmatch 'Downloaded 443088 bytes \(1048576 bytes uncompressed\)' -or (Test-Path $pending)) { throw 'Repair did not meet exact acceptance' }
     if ((Get-FileHash $dll -Algorithm SHA1).Hash -ne '196A7C3DFC6018E27FE6552F62416A37BB3E9A31') { throw 'Repair hash mismatch' }

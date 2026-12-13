@@ -469,7 +469,7 @@ namespace DepotDownloader
 
             if (!await AccountHasAccess(appId, appId))
             {
-                if (steam3.steamUser.SteamID.AccountType != EAccountType.AnonUser && await steam3.RequestFreeAppLicense(appId))
+                if (!Config.PlanOnly && steam3.steamUser.SteamID.AccountType != EAccountType.AnonUser && await steam3.RequestFreeAppLicense(appId))
                 {
                     Console.WriteLine("Obtained FreeOnDemand license for app {0}", appId);
 
@@ -584,12 +584,15 @@ namespace DepotDownloader
                 {
                     infos.Add(info);
                 }
+                else if (Config.LowSpace && hasSpecificDepots)
+                    throw new ContentDownloaderException("Explicit depot unavailable: " + depotId);
             }
 
             Console.WriteLine();
 
             try
             {
+                if (Config.LowSpace && infos.Count == 0) throw new ContentDownloaderException("No accessible depots to plan or update.");
                 await DownloadSteam3Async(infos).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -673,6 +676,7 @@ namespace DepotDownloader
             public string stagingDir;
             public DepotManifest manifest;
             public DepotManifest previousManifest;
+            public ulong previousId;
             public List<DepotManifest.FileData> filteredFiles;
             public HashSet<string> allFileNames;
         }
@@ -722,6 +726,54 @@ namespace DepotDownloader
                 }
 
                 cts.Token.ThrowIfCancellationRequested();
+            }
+
+            if (Config.LowSpace)
+            {
+                var root = Config.InstallDirectory;
+                PatchJournal.RequireCompatibleSet(Path.Combine(root, CONFIG_DIR),
+                    depotsToDownload.Select(d => new PatchReceipt(d.depotDownloadInfo.AppId, d.depotDownloadInfo.DepotId, d.depotDownloadInfo.ManifestId, d.previousId)));
+                var all = depotsToDownload.SelectMany(d => d.filteredFiles).ToArray();
+                var scanRoot = Config.PlanOnly && Config.PlanSourceDirectory != null ? Config.PlanSourceDirectory : root;
+                PatchPlanning.ValidatePaths(scanRoot, all);
+                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token);
+                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(scanRoot))).AvailableFreeSpace;
+                const long reserve = 64L * 1024 * 1024;
+                bool fits = free >= checked(estimate.GrowthBytes + reserve);
+                if (Config.PlanOnly)
+                {
+                    Console.WriteLine("STEAMPATCH_PLAN " + System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        Depots = depotsToDownload.Select(d => new { d.depotDownloadInfo.DepotId, ManifestId = d.depotDownloadInfo.ManifestId.ToString(System.Globalization.CultureInfo.InvariantCulture) }).ToArray(),
+                        InstalledScan = Config.PlanSourceDirectory != null,
+                        InstalledBuild = Config.PlanInstalledBuild.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        estimate.TargetBytes,
+                        estimate.ExistingBytes,
+                        estimate.GrowthBytes,
+                        estimate.SamePositionBytes,
+                        estimate.DownloadUpperBytes,
+                        estimate.CompressedUpperBytes,
+                        estimate.Files,
+                        estimate.Chunks,
+                        ReserveBytes = reserve,
+                        FreeBytes = free,
+                        Fits = fits
+                    }));
+                    return;
+                }
+                if (!fits) throw new ContentDownloaderException("Insufficient aggregate free space for all depots.");
+                foreach (var d in depotsToDownload)
+                {
+                    var info = d.depotDownloadInfo;
+                    PatchJournal.Begin(Path.Combine(root, CONFIG_DIR), new PatchReceipt(info.AppId, info.DepotId, info.ManifestId, d.previousId));
+                    DepotConfigStore.Instance.InstalledManifestIDs[info.DepotId] = INVALID_MANIFEST_ID;
+                }
+                DepotConfigStore.Save();
+                foreach (var f in all)
+                {
+                    var path = Path.Combine(root, f.FileName);
+                    Directory.CreateDirectory(f.Flags.HasFlag(EDepotFileFlag.Directory) ? path : Path.GetDirectoryName(path));
+                }
             }
 
             // If we're about to write all the files to the same directory, we will need to first de-duplicate any files by path
@@ -775,18 +827,22 @@ namespace DepotDownloader
                     var imported = SteamLibrary.ImportCached(Config.SteamSource, depot.DepotId, depot.DepotKey, configDir);
                     if (imported != null) lastManifestId = imported.ManifestGID;
                 }
-                PatchJournal.Begin(configDir, new PatchReceipt(depot.AppId, depot.DepotId, depot.ManifestId, lastManifestId));
+
             }
 
             // In case we have an early exit, this will force equiv of verifyall next run.
-            DepotConfigStore.Instance.InstalledManifestIDs[depot.DepotId] = INVALID_MANIFEST_ID;
-            DepotConfigStore.Save();
+            if (!Config.LowSpace)
+            {
+                DepotConfigStore.Instance.InstalledManifestIDs[depot.DepotId] = INVALID_MANIFEST_ID;
+                DepotConfigStore.Save();
+            }
 
             if (lastManifestId != INVALID_MANIFEST_ID)
             {
                 // We only have to show this warning if the old manifest ID was different
                 var badHashWarning = (lastManifestId != depot.ManifestId);
                 oldManifest = Util.LoadManifestFromFile(configDir, depot.DepotId, lastManifestId, badHashWarning);
+                if (Config.LowSpace && oldManifest != null) PatchPlanning.ValidateManifest(oldManifest, depot.DepotId, lastManifestId);
             }
 
             if (lastManifestId == depot.ManifestId && oldManifest != null)
@@ -915,10 +971,13 @@ namespace DepotDownloader
                     // Throw the cancellation exception if requested so that this task is marked failed
                     cts.Token.ThrowIfCancellationRequested();
 
-                    Util.SaveManifestToFile(configDir, newManifest);
+                    if (Config.LowSpace) PatchPlanning.ValidateManifest(newManifest, depot.DepotId, depot.ManifestId);
+                    if (!Util.SaveManifestToFile(configDir, newManifest) && Config.LowSpace)
+                        throw new IOException("Failed to persist target manifest.");
                 }
             }
 
+            if (Config.LowSpace) PatchPlanning.ValidateManifest(newManifest, depot.DepotId, depot.ManifestId);
             Console.WriteLine("Manifest {0} ({1})", depot.ManifestId, newManifest.CreationTime);
 
             if (Config.DownloadManifestOnly)
@@ -933,7 +992,7 @@ namespace DepotDownloader
             var allFileNames = new HashSet<string>(filesAfterExclusions.Count);
 
             if (Config.LowSpace)
-                foreach (var f in filesAfterExclusions) LowSpacePatch.GuardPath(depot.InstallDir, f.FileName);
+                PatchPlanning.ValidatePaths(Config.PlanOnly && Config.PlanSourceDirectory != null ? Config.PlanSourceDirectory : depot.InstallDir, filesAfterExclusions);
 
             // Pre-process
             filesAfterExclusions.ForEach(file =>
@@ -945,14 +1004,14 @@ namespace DepotDownloader
 
                 if (file.Flags.HasFlag(EDepotFileFlag.Directory))
                 {
-                    Directory.CreateDirectory(fileFinalPath);
-                    Directory.CreateDirectory(fileStagingPath);
+                    if (!Config.LowSpace) Directory.CreateDirectory(fileFinalPath);
+                    if (!Config.PlanOnly && !Config.LowSpace) Directory.CreateDirectory(fileStagingPath);
                 }
                 else
                 {
                     // Some manifests don't explicitly include all necessary directories
-                    Directory.CreateDirectory(Path.GetDirectoryName(fileFinalPath));
-                    Directory.CreateDirectory(Path.GetDirectoryName(fileStagingPath));
+                    if (!Config.LowSpace) Directory.CreateDirectory(Path.GetDirectoryName(fileFinalPath));
+                    if (!Config.PlanOnly && !Config.LowSpace) Directory.CreateDirectory(Path.GetDirectoryName(fileStagingPath));
 
                     downloadCounter.completeDownloadSize += file.TotalSize;
                     depotCounter.completeDownloadSize += file.TotalSize;
@@ -966,6 +1025,7 @@ namespace DepotDownloader
                 stagingDir = stagingDir,
                 manifest = newManifest,
                 previousManifest = oldManifest,
+                previousId = lastManifestId,
                 filteredFiles = filesAfterExclusions,
                 allFileNames = allFileNames
             };
@@ -1033,7 +1093,10 @@ namespace DepotDownloader
                 {
                     cts.Token.ThrowIfCancellationRequested();
                     var targetPath = Path.Combine(depot.InstallDir, f.FileName);
-                    if (!Util.FileSHAHash(targetPath).SequenceEqual(f.FileHash))
+                    LowSpacePatch.GuardPath(depot.InstallDir, f.FileName);
+                    using var verified = File.Open(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    LowSpacePatch.RequireSingleLink(verified);
+                    if ((ulong)verified.Length != f.TotalSize || !System.Security.Cryptography.SHA1.HashData(verified).AsSpan().SequenceEqual(f.FileHash))
                         throw new ContentDownloaderException("Low-space final SHA-1 mismatch: " + targetPath);
                 }
             }

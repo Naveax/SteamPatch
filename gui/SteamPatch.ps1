@@ -66,9 +66,18 @@ $form.Controls.Add($import)
 $picker.Add_SelectedIndexChanged({
     if($picker.SelectedIndex -ge 0){$app.Text=[string]$games[$picker.SelectedIndex].AppId; $depot.Clear(); $manifest.Clear()}
 })
-Label 'Existing Steam game folders are NOT supported by this experimental build.' 20 288 730
+$planOnly=New-Object Windows.Forms.CheckBox
+$planOnly.Text='Plan only (no game file writes)'; $planOnly.Checked=$true
+$planOnly.Location=New-Object Drawing.Point(470,252); $planOnly.Size=New-Object Drawing.Size(280,24)
+$form.Controls.Add($planOnly)
+$installedPlan=New-Object Windows.Forms.CheckBox
+$installedPlan.Text='Scan installed game (plan only)'; $installedPlan.Location=New-Object Drawing.Point(470,225)
+$installedPlan.Size=New-Object Drawing.Size(280,24)
+$form.Controls.Add($installedPlan)
+$installedPlan.Add_CheckedChanged({if($installedPlan.Checked){$planOnly.Checked=$true;$planOnly.Enabled=$false}else{$planOnly.Enabled=$true}})
+Label 'Installed games may be scanned, never written by this experimental build.' 20 288 730
 $run=New-Object Windows.Forms.Button
-$run.Text='Run isolated low-space update'; $run.Location=New-Object Drawing.Point(20,322); $run.Size=New-Object Drawing.Size(330,34)
+$run.Text='Calculate / run isolated update'; $run.Location=New-Object Drawing.Point(20,322); $run.Size=New-Object Drawing.Size(330,34)
 $form.Controls.Add($run)
 function QuoteArg([string]$s) {
     if($s.Contains('"') -or $s.EndsWith('\')){throw 'Unsupported quote or trailing backslash in path.'}
@@ -79,7 +88,8 @@ $run.Add_Click({
         if($app.Text -notmatch '^[1-9][0-9]{0,9}$' -or ($depot.Text -and $depot.Text -notmatch '^[1-9][0-9]{0,9}$') -or ($manifest.Text -and ($manifest.Text -notmatch '^[1-9][0-9]{0,19}$' -or !$depot.Text))){throw 'Invalid app, depot, or manifest ID.'}
         $dir=[IO.Path]::GetFullPath($directory.Text)
         if(![IO.Directory]::Exists($dir) -or !(Test-Path -LiteralPath (Join-Path $dir '.steampatch-lab') -PathType Leaf) -or ($dir -split '[\\/]' -contains 'steamapps')){throw 'Choose a marked, isolated directory outside steamapps.'}
-        $argv=@($prefix | ForEach-Object { QuoteArg $_ }); $argv+=@('-app',$app.Text,'-dir',(QuoteArg $dir),'-low-space')
+        $argv=@($prefix | ForEach-Object { QuoteArg $_ }); $argv+=@('-app',$app.Text,'-dir',(QuoteArg $dir))
+        if($installedPlan.Checked){$argv+='-plan-installed'}elseif($planOnly.Checked){$argv+='-plan-only'}else{$argv+='-low-space'}
         if($depot.Text){$argv+=@('-depot',$depot.Text)}
         if($manifest.Text){$argv+=@('-manifest',$manifest.Text)}
         if($qr.Checked){$argv+='-qr'}

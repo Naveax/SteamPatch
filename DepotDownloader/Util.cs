@@ -132,6 +132,9 @@ namespace DepotDownloader
 
         public static DepotManifest LoadManifestFromFile(string directory, uint depotId, ulong manifestId, bool badHashWarning)
         {
+            if (ContentDownloader.Config.LowSpace)
+                foreach (var ext in new[] { ".manifest", ".manifest.sha", ".bin", ".bin.sha" })
+                    LowSpacePatch.GuardMetadata(Path.Combine(directory, $"{depotId}_{manifestId}{ext}"));
             // Try loading Steam format manifest first.
             var filename = Path.Combine(directory, string.Format("{0}_{1}.manifest", depotId, manifestId));
 
@@ -203,6 +206,31 @@ namespace DepotDownloader
             try
             {
                 var filename = Path.Combine(directory, string.Format("{0}_{1}.manifest", manifest.DepotID, manifest.ManifestGID));
+                if (ContentDownloader.Config.LowSpace)
+                {
+                    LowSpacePatch.GuardMetadata(filename);
+                    LowSpacePatch.GuardMetadata(filename + ".sha");
+                    var temp = filename + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        manifest.SaveToFile(temp);
+                        using (var stream = File.Open(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) stream.Flush(true);
+                        var hash = FileSHAHash(temp);
+                        using (var stream = File.Open(temp + ".sha", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            stream.Write(hash);
+                            stream.Flush(true);
+                        }
+                        File.Move(temp, filename, true);
+                        File.Move(temp + ".sha", filename + ".sha", true);
+                        return true;
+                    }
+                    finally
+                    {
+                        if (File.Exists(temp)) File.Delete(temp);
+                        if (File.Exists(temp + ".sha")) File.Delete(temp + ".sha");
+                    }
+                }
                 manifest.SaveToFile(filename);
                 File.WriteAllBytes(filename + ".sha", FileSHAHash(filename));
                 return true; // If serialization completes without throwing an exception, return true

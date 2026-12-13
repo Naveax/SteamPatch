@@ -123,20 +123,27 @@ namespace DepotDownloader
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
 
+        internal const int MaxBlockBytes = 16 * 1024 * 1024;
+
+        internal static void ValidateBlocks(long targetLength, Block[] targets)
+        {
+            if (targetLength < 0) throw new InvalidDataException("Invalid file length");
+            long end = 0;
+            foreach (var b in targets)
+            {
+                if (b.Offset != end || b.Length <= 0 || b.Length > MaxBlockBytes || b.Hash == null || b.Hash.Length != 20 || b.Length > targetLength - end)
+                    throw new InvalidDataException("Invalid target chunk coverage");
+                end += b.Length;
+            }
+            if (end != targetLength) throw new InvalidDataException("Incomplete target chunk coverage");
+        }
+
         // Returns target indices needing network data. Every reused chunk is verified before writing.
         internal static List<int> Prepare(FileStream f, long targetLength, Block[] targets,
             Block[] old, CancellationToken token)
         {
             RequireSingleLink(f);
-            if (targetLength < 0) throw new InvalidDataException("Invalid file length");
-            long end = 0;
-            foreach (var b in targets)
-            {
-                if (b.Offset != end || b.Length <= 0 || b.Hash.Length != 20 || b.Length > targetLength - end)
-                    throw new InvalidDataException("Invalid target chunk coverage");
-                end += b.Length;
-            }
-            if (end != targetLength) throw new InvalidDataException("Incomplete target chunk coverage");
+            ValidateBlocks(targetLength, targets);
             var source = new Dictionary<string, List<Block>>();
             foreach (var b in old)
             {

@@ -24,6 +24,35 @@ if (args.Length == 2 && args[0] == "--large-sparse")
     Console.WriteLine($"SPARSE_PASS length={length} changed={block} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
 }
+if (args.Length == 2 && args[0] == "--physical-50g")
+{
+    const int size=4*1024*1024;
+    const int count=12800;
+    const int changeCount=512;
+    long length=(long)size*count;
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    var block=new byte[size];new Random(777).NextBytes(block);
+    var digest=SHA1.HashData(block);
+    using var f=new FileStream(args[1],FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1024*1024);
+    for(int i=0;i<count;i++)f.Write(block);
+    f.Flush(true);
+    if((File.GetAttributes(args[1]) & (FileAttributes.SparseFile | FileAttributes.Compressed))!=0)throw new Exception("Not a dense fixture");
+    Console.WriteLine($"DENSE50_CREATED bytes={f.Length} seconds={timer.Elapsed.TotalSeconds:F3}");
+    var original=Enumerable.Range(0,count).Select(i=>new LowSpacePatch.Block((long)i*size,size,digest)).ToArray();
+    var target=original.ToArray();
+    var expected=Enumerable.Range(0,changeCount).Select(i=>i*25).ToArray();
+    foreach(int i in expected){new Random(9000+i).NextBytes(block);target[i]=target[i] with{Hash=SHA1.HashData(block)};}
+    timer.Restart();
+    var missing=LowSpacePatch.Prepare(f,length,target,original,default);
+    if(!missing.SequenceEqual(expected))throw new Exception("Dense50 plan mismatch");
+    Console.WriteLine($"DENSE50_PLANNED chunks={missing.Count} bytes={(long)missing.Count*size} seconds={timer.Elapsed.TotalSeconds:F3}");
+    foreach(int i in missing){new Random(9000+i).NextBytes(block);f.Position=target[i].Offset;f.Write(block);}
+    f.Flush(true);
+    if(LowSpacePatch.Prepare(f,length,target,[],default).Count!=0 || f.Length!=length)throw new Exception("Dense50 full revalidation");
+    var proc=System.Diagnostics.Process.GetCurrentProcess();
+    Console.WriteLine($"DENSE50_PASS bytes={length} changed={(long)size*changeCount} seconds={timer.Elapsed.TotalSeconds:F3} peakWorkingSet={proc.PeakWorkingSet64} cpuSeconds={proc.TotalProcessorTime.TotalSeconds:F3}");
+    return;
+}
 if (args.Length == 2 && args[0] == "--physical-10g")
 {
     const int size=4*1024*1024;
@@ -260,6 +289,60 @@ try
         }
         Check(File.ReadAllBytes(victim).SequenceEqual(a),"Linux hardlink original unchanged");
         Console.WriteLine("LINUX_HARDLINK_DENIAL_PASS");
+    }
+    foreach(var blocks in new LowSpacePatch.Block[][] {
+        [new(0,LowSpacePatch.MaxBlockBytes+1,new byte[20])],
+        [new(0,10,null)],
+        [new(0,10,new byte[19])],
+        [new(1,10,new byte[20])],
+        [new(0,10,new byte[20]),new(5,10,new byte[20])],
+        [new(0,0,new byte[20])]
+    })
+    {
+        bool refused=false;
+        try{LowSpacePatch.ValidateBlocks(10,blocks);}catch(InvalidDataException){refused=true;}
+        Check(refused,"invalid coverage rejected"); passed++;
+    }
+    LowSpacePatch.ValidateBlocks(0,[]); passed++;
+    Console.WriteLine("BLOCK_BOUNDS_PASS");
+    var setLab=Path.Combine(root,"set-lab");Directory.CreateDirectory(setLab);
+    var one=new PatchReceipt(10,20,30,29);var two=new PatchReceipt(10,21,31,28);
+    PatchJournal.Begin(setLab,one);PatchJournal.Begin(setLab,two);
+    PatchJournal.RequireCompatibleSet(setLab,[one,two]);passed++;
+    foreach(var set in new PatchReceipt[][]{[one],[one,two with {Target=32}],[one,two with {App=11}],[]})
+    {
+        bool denied=false;
+        try{PatchJournal.RequireCompatibleSet(setLab,set);}catch(InvalidDataException){denied=true;}
+        Check(denied,"incompatible pending set");passed++;
+    }
+    Check(PatchJournal.Read(setLab,10,20,30)==one && PatchJournal.Read(setLab,10,21,31)==two,"pending set unchanged");
+    Console.WriteLine("PENDING_SET_GUARD_PASS");
+    if(OperatingSystem.IsWindows())
+    {
+        var junction=Path.Combine(root,"junction");var target=Path.Combine(root,"junction-target");
+        Directory.CreateDirectory(target);File.WriteAllBytes(Path.Combine(target,"payload.bin"),a);
+        var start=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,RedirectStandardOutput=true};
+        foreach(var arg in new[]{"/d","/c","mklink","/J",junction,target})start.ArgumentList.Add(arg);
+        using(var child=System.Diagnostics.Process.Start(start)){child.WaitForExit();Check(child.ExitCode==0,"junction fixture");}
+        try
+        {
+            bool denied=false;
+            try{LowSpacePatch.GuardPath(root,"junction/payload.bin");}catch(InvalidDataException){denied=true;}
+            Check(denied,"junction denied");passed++;
+        }finally{Directory.Delete(junction);}
+        Check(File.ReadAllBytes(Path.Combine(target,"payload.bin")).SequenceEqual(a),"junction victim unchanged");
+        Console.WriteLine("JUNCTION_DENIAL_PASS");
+    }
+    else if(OperatingSystem.IsLinux())
+    {
+        var victim=Path.Combine(root,"symlink-target");File.WriteAllBytes(victim,a);
+        var alias=Path.Combine(root,"symlink-alias");File.CreateSymbolicLink(alias,victim);
+        bool denied=false;
+        try{LowSpacePatch.GuardPath(root,"symlink-alias");}catch(InvalidDataException){denied=true;}
+        Check(denied,"symlink denied");passed++;
+        File.Delete(alias);
+        Check(File.ReadAllBytes(victim).SequenceEqual(a),"symlink victim unchanged");
+        Console.WriteLine("SYMLINK_DENIAL_PASS");
     }
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
