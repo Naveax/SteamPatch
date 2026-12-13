@@ -48,7 +48,7 @@ namespace DepotDownloader
 
         private sealed class DepotDownloadInfo(
             uint depotid, uint appId, ulong manifestId, string branch,
-            string installDir, byte[] depotKey)
+            string installDir, byte[] depotKey, uint branchBuild, bool explicitManifest)
         {
             public uint DepotId { get; } = depotid;
             public uint AppId { get; } = appId;
@@ -56,6 +56,8 @@ namespace DepotDownloader
             public string Branch { get; } = branch;
             public string InstallDir { get; } = installDir;
             public byte[] DepotKey { get; } = depotKey;
+            public uint BranchBuild { get; } = branchBuild;
+            public bool ExplicitManifest { get; } = explicitManifest;
         }
 
         static bool CreateDirectories(uint depotId, uint depotVersion, out string installDir)
@@ -578,7 +580,7 @@ namespace DepotDownloader
             if (Config.CurrentHandoffDigest != null)
             {
                 Config.CurrentHandoffApp = appId;
-                Config.CurrentHandoffBuild = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId), null);
+                Config.CurrentHandoffBinding = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
             }
             var infos = new List<DepotDownloadInfo>();
 
@@ -607,7 +609,7 @@ namespace DepotDownloader
             }
         }
 
-        static async Task<uint> RefreshCurrentPublicBuild(uint appId, IEnumerable<uint> selected, IReadOnlyDictionary<uint, ulong> expected)
+        static async Task<PublicBuildBinding> RefreshCurrentPublicBuild(uint appId, IEnumerable<uint> selected)
         {
             // Remove any stale response first. A failed/aborted request cannot reuse it.
             steam3.AppInfo.Remove(appId);
@@ -615,17 +617,16 @@ namespace DepotDownloader
             var depots = GetSteam3AppSection(appId, EAppInfoSection.Depots);
             if (depots == null) throw new ContentDownloaderException("Fresh public app metadata unavailable.");
             uint build = GetSteam3AppBuildNumber(appId, DEFAULT_BRANCH);
-            if (build == 0 || (expected != null && build != Config.CurrentHandoffBuild))
-                throw new ContentDownloaderException("Public build unavailable or changed; no handoff.");
+            var manifests = new List<KeyValuePair<uint, ulong>>();
             foreach (uint id in selected)
             {
                 var depot = depots[id.ToString(System.Globalization.CultureInfo.InvariantCulture)];
                 if (depot == KeyValue.Invalid || depot["depotfromapp"] != KeyValue.Invalid ||
-                    !ulong.TryParse(depot["manifests"][DEFAULT_BRANCH]["gid"].Value, out ulong gid) || gid == 0 || gid == INVALID_MANIFEST_ID ||
-                    (expected != null && (!expected.TryGetValue(id, out ulong wanted) || wanted != gid)))
-                    throw new ContentDownloaderException("Direct public manifest correspondence unavailable or changed; no handoff.");
+                    !ulong.TryParse(depot["manifests"][DEFAULT_BRANCH]["gid"].Value, out ulong gid) || gid == 0 || gid == INVALID_MANIFEST_ID)
+                    throw new ContentDownloaderException("Direct public manifest correspondence unavailable; no handoff.");
+                manifests.Add(new(id, gid));
             }
-            return build;
+            return new PublicBuildBinding(appId, build, manifests);
         }
 
         static async Task<DepotDownloadInfo> GetDepotInfo(uint depotId, uint appId, ulong manifestId, string branch)
@@ -642,6 +643,7 @@ namespace DepotDownloader
                 return null;
             }
 
+            bool explicitManifest = manifestId != INVALID_MANIFEST_ID;
             if (manifestId == INVALID_MANIFEST_ID)
             {
                 manifestId = await GetSteam3DepotManifest(depotId, appId, branch);
@@ -686,7 +688,7 @@ namespace DepotDownloader
                 }
             }
 
-            return new DepotDownloadInfo(depotId, containingAppId, manifestId, branch, installDir, depotKey);
+            return new DepotDownloadInfo(depotId, containingAppId, manifestId, branch, installDir, depotKey, uVersion, explicitManifest);
         }
 
         private class ChunkMatch(DepotManifest.ChunkData oldChunk, DepotManifest.ChunkData newChunk)
@@ -774,8 +776,10 @@ namespace DepotDownloader
                         throw new ContentDownloaderException("Current handoff requires the exact direct public depot set.");
                     var fresh = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
                     var expected = fresh.ToDictionary(d => d.Key, d => d.Value.ManifestGID);
-                    await LabHandoff.FinalizeLockedAsync(root, Config.CurrentHandoffApp, Config.CurrentHandoffBuild,
-                        Config.CurrentHandoffDigest, fresh, async () => { await RefreshCurrentPublicBuild(Config.CurrentHandoffApp, expected.Keys, expected); });
+                    var binding = Config.CurrentHandoffBinding;
+                    binding.RequireManifests(expected);
+                    await LabHandoff.FinalizeLockedAsync(root, binding.App, binding.Build,
+                        Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
                     return;
                 }
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token);
@@ -786,7 +790,13 @@ namespace DepotDownloader
                 {
                     Console.WriteLine("STEAMPATCH_PLAN " + System.Text.Json.JsonSerializer.Serialize(new
                     {
-                        Depots = depotsToDownload.Select(d => new { d.depotDownloadInfo.DepotId, ManifestId = d.depotDownloadInfo.ManifestId.ToString(System.Globalization.CultureInfo.InvariantCulture) }).ToArray(),
+                        Depots = depotsToDownload.Select(d =>
+                        {
+                            var info = d.depotDownloadInfo;
+                            ulong? installed = Config.PlanInstalledDepots != null && Config.PlanInstalledDepots.TryGetValue(info.DepotId, out ulong gid) ? gid : null;
+                            var comparison = ManifestComparison.Describe(info.ManifestId, installed, info.Branch, info.BranchBuild, info.ExplicitManifest);
+                            return new { info.DepotId, comparison.ManifestId, comparison.InstalledManifestId, comparison.ResolvedBranch, comparison.BranchBuild, comparison.ExplicitManifest, comparison.Status };
+                        }).ToArray(),
                         InstalledScan = Config.PlanSourceDirectory != null,
                         InstalledBuild = Config.PlanInstalledBuild.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         estimate.TargetBytes,

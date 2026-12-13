@@ -752,6 +752,68 @@ try
         Console.WriteLine($"SCOPED_IO_PASS files={ioFiles} writes={jobs.Length} peakHandles={ioWriter.Peak} activeHandles={ioWriter.Active}");
     }
     finally{foreach(var gate in ioGates)gate.Dispose();}
+    var originalBinding=new PublicBuildBinding(1007,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1},{1005,12345678901234567890UL}});
+    originalBinding.RequireSame(new PublicBuildBinding(1007,123,new Dictionary<uint,ulong>{{1005,12345678901234567890UL},{1004,ulong.MaxValue-1}}));
+    passed++;
+    foreach(var changedBinding in new PublicBuildBinding[]{
+        new(1008,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1},{1005,12345678901234567890UL}}),
+        new(1007,124,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1},{1005,12345678901234567890UL}}),
+        new(1007,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-2},{1005,12345678901234567890UL}}),
+        new(1007,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1}}),
+        new(1007,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1},{1005,12345678901234567890UL},{1006,9}}),
+        null})
+    {
+        bool denied=false;try{originalBinding.RequireSame(changedBinding);}catch(InvalidDataException){denied=true;}
+        Check(denied,"changed public binding rejected");passed++;
+    }
+    foreach(var invalid in new (uint App,uint Build,KeyValuePair<uint,ulong>[] Depots)[]{
+        (0,123,[new(1004,9)]),(1007,0,[new(1004,9)]),(1007,123,[]),
+        (1007,123,[new(0,9)]),(1007,123,[new(1004,0)]),(1007,123,[new(1004,ulong.MaxValue)]),
+        (1007,123,[new(1004,9),new(1004,10)])})
+    {
+        bool denied=false;try{new PublicBuildBinding(invalid.App,invalid.Build,invalid.Depots);}catch(InvalidDataException){denied=true;}
+        Check(denied,"invalid public binding rejected");passed++;
+    }
+    var mutable=new Dictionary<uint,ulong>{{1004,9}};
+    var immutable=new PublicBuildBinding(1007,123,mutable);mutable[1004]=10;
+    immutable.RequireManifests(new Dictionary<uint,ulong>{{1004,9}});passed++;
+    var compared=ManifestComparison.Describe(ulong.MaxValue-1,ulong.MaxValue-1,"public",123,false);
+    Check(compared.Status=="same"&&compared.ManifestId=="18446744073709551614"&&compared.InstalledManifestId==compared.ManifestId&&compared.BranchBuild=="123","lossless manifest equality");passed++;
+    Check(ManifestComparison.Describe(10,9,"public",123,true).Status=="different","historical manifest mismatch");passed++;
+    var unknown=ManifestComparison.Describe(10,null,"public",0,false);
+    Check(unknown.Status=="unknown"&&unknown.InstalledManifestId==null&&unknown.BranchBuild==null,"unknown metadata not guessed");passed++;
+    Console.WriteLine("PUBLIC_BUILD_BINDING_PASS 18 cases");
+    var boundaryLab=Path.Combine(root,"handoff-boundary");Directory.CreateDirectory(boundaryLab);
+    foreach(var mode in new[]{"build","manifest","acf","temp","pending","stash","backup","success"})
+    {
+        var dir=Path.Combine(boundaryLab,mode);Directory.CreateDirectory(dir);
+        var acf=Path.Combine(dir,"appmanifest_1007.acf");
+        var temp=acf+".tmp";var backup=acf+".bak";
+        var before=Bytes(256);var next=Bytes(257);var external=Bytes(258);
+        File.WriteAllBytes(acf,before);File.WriteAllBytes(temp,next);
+        bool denied=false;
+        try
+        {
+            await HandoffCommit.ReplaceAsync(acf,temp,backup,before,()=>{
+                if(mode=="build")originalBinding.RequireSame(new PublicBuildBinding(1007,124,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-1},{1005,12345678901234567890UL}}));
+                if(mode=="manifest")originalBinding.RequireSame(new PublicBuildBinding(1007,123,new Dictionary<uint,ulong>{{1004,ulong.MaxValue-2},{1005,12345678901234567890UL}}));
+                if(mode=="acf")File.WriteAllBytes(acf,external);
+                if(mode=="temp")File.WriteAllBytes(temp,external);
+                if(mode=="pending")File.WriteAllText(Path.Combine(dir,"pending-1004.json"),"{}");
+                if(mode=="stash")Directory.CreateDirectory(Path.Combine(dir,"global-stash-fixture"));
+                if(mode=="backup")File.WriteAllBytes(backup,external);
+                return Task.CompletedTask;
+            });
+        }
+        catch(Exception e) when(e is InvalidDataException || e is IOException){denied=true;}
+        Check(denied==(mode!="success"),"handoff boundary outcome "+mode);
+        Check(File.ReadAllBytes(acf).SequenceEqual(mode=="success"?next:mode=="acf"?external:before),"handoff boundary original "+mode);
+        if(mode=="success")Check(File.ReadAllBytes(backup).SequenceEqual(before)&&!File.Exists(temp),"successful original backup");
+        else if(mode=="backup")Check(File.ReadAllBytes(backup).SequenceEqual(external),"existing backup not overwritten");
+        else Check(!File.Exists(backup),"denied handoff creates no backup");
+        passed++;
+    }
+    Console.WriteLine("HANDOFF_COMMIT_BOUNDARY_PASS 8 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

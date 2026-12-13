@@ -13,14 +13,6 @@ namespace DepotDownloader
 {
     internal static class LabHandoff
     {
-        static byte[] ReadProtected(string path)
-        {
-            LowSpacePatch.GuardMetadata(path);
-            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            LowSpacePatch.RequireSingleLink(stream);
-            if (stream.Length > 4 * 1024 * 1024) throw new InvalidDataException("ACF exceeds supported size.");
-            var data = new byte[checked((int)stream.Length)]; stream.ReadExactly(data); return data;
-        }
 
         // Intentionally only operates on a copied ACF in the isolated metadata directory.
         // The caller supplies a fixture build ID; this is not an authoritative Steam build receipt.
@@ -47,12 +39,10 @@ namespace DepotDownloader
             LowSpacePatch.GuardMetadata(meta);
             if (build == 0 || (fresh != null && recheck == null))
                 throw new InvalidDataException("Missing build correspondence.");
-            if (Directory.EnumerateFiles(meta, "pending-*.json").Any() ||
-                Directory.EnumerateFileSystemEntries(meta, "global-stash-*").Any())
-                throw new InvalidDataException("Pending transaction; complete recovery first.");
+            HandoffCommit.RequireNoPending(meta);
             var acf = Path.Combine(meta, $"appmanifest_{app}.acf");
             LowSpacePatch.GuardMetadata(acf);
-            var original = ReadProtected(acf);
+            var original = HandoffCommit.ReadProtected(acf);
             var digest = Convert.ToHexString(SHA256.HashData(original));
             if (!digest.Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Original ACF hash mismatch.");
@@ -121,12 +111,7 @@ namespace DepotDownloader
             {
                 state.SaveToFile(temp, false);
                 using (var stream = File.Open(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) stream.Flush(true);
-                if (recheck != null) await recheck().ConfigureAwait(false);
-                if (!SHA256.HashData(ReadProtected(acf)).AsSpan().SequenceEqual(SHA256.HashData(original)))
-                    throw new InvalidDataException("ACF changed during verification.");
-                LowSpacePatch.GuardMetadata(backup);
-                if (File.Exists(backup)) throw new IOException("Backup already exists; inspect before retry.");
-                File.Replace(temp, acf, backup);
+                await HandoffCommit.ReplaceAsync(acf, temp, backup, original, recheck).ConfigureAwait(false);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
             Console.WriteLine(fresh == null ? "LAB_HANDOFF_PASS app={0} build={1} depots={2} bytes={3}" : "CURRENT_LAB_HANDOFF_PASS app={0} build={1} depots={2} bytes={3}", app, build, requested.Count, total);

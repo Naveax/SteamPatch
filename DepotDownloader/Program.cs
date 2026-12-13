@@ -345,6 +345,7 @@ namespace DepotDownloader
                     LowSpacePatch.GuardPath(installedGame.Directory, "steampatch-probe");
                     ContentDownloader.Config.PlanSourceDirectory = installedGame.Directory;
                     ContentDownloader.Config.PlanInstalledBuild = installedGame.BuildId;
+                    ContentDownloader.Config.PlanInstalledDepots = installedGame.Depots;
                     Console.WriteLine("Installed app planning: read-only source, metadata stays in the isolated -dir.");
                 }
                 var branch = GetParameter<string>(args, "-branch") ?? GetParameter<string>(args, "-beta") ?? installedGame?.Branch ?? ContentDownloader.DEFAULT_BRANCH;

@@ -1,4 +1,4 @@
-# SteamPatch V0.10 (experimental lab edition)
+# SteamPatch V0.11 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -109,6 +109,14 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows local offline suite remains 1737 PASS; real CDN acceptance includes the seven new denials and positive current handoff. Manifest retry limit is eight attempts; actual network fault injection and changing server build during verification are not yet tested. NuGet scan reported no vulnerable package at scan time.
 - Prior V0.9 100 GiB physical fixture acceptance completed with exit 0: 107,374,182,400 bytes, 25,600 blocks, 512 changed blocks (2,147,483,648 bytes), creation 56.639 s, planning 189.445 s, patch plus full chunk revalidation 390.272 s, peak working set 51,519,488 bytes, CPU 46.938 s including generation. Non-sparse/uncompressed Archive file; local synthetic payload simulation, not CDN benchmark. Fixture removed and large-lab empty.
 - V0.9 exact Windows/Linux CI passed. Shared/proxied depots, commercial game authentication, real Steam client recognition, live writes, power-loss durability and independent security review remain outside current acceptance.
+
+## V0.11 immutable public build binding and final handoff boundary
+- The initial fresh public app response is captured as an immutable app/build/exact selected depot-to-manifest mapping. The fetched CDN manifests must match this original mapping, and the second fresh public response must match it again before replacement. Duplicate, invalid, missing or substituted mappings are rejected. This binds the selected set, not every depot available to an account.
+- The final copied ACF replacement now checks both the original ACF and the prepared temporary file after the asynchronous recheck, repeats the pending transaction/cache check, and refuses an existing backup. The workspace lock is cooperative; unrelated file mutation in the remaining filesystem race window and physical power loss are not excluded by this test.
+- Installed read-only planning reports each depot's installed and resolved target manifest IDs as decimal strings, resolved branch, branch build, explicit historical selection flag and same/different/unknown status. The branch build is branch metadata, not an assertion that an explicit historical manifest belongs to that build.
+- Offline Windows suite 1763 PASS: 18 new public-binding/manifest-comparison cases plus eight final replacement boundary cases using controlled callbacks (changed build/manifest, original/temporary ACF change, pending intent, stash, existing backup and successful replacement). Simulated changed server metadata uses the production comparison and commit functions; no actual Valve-side build change was induced.
+- Actual public CDN regression passed, including seven denied current-handoff cases and current positive app 1007/depot 1004/build 25329704. Actual installed read-only plan app 228980/depot 228983 matched installed and target manifest 8124929965194586177 with zero download estimate and no isolated depot.config creation. No installed game writes.
+- V0.10 exact Windows/Linux CI passed. Production NO-GO remains; live Steam client recognition and commercial game acceptance are not established.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
