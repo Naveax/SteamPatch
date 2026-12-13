@@ -763,6 +763,13 @@ namespace DepotDownloader
                 }
                 if (!fits) throw new ContentDownloaderException("Insufficient aggregate free space for all depots.");
                 foreach (var d in depotsToDownload)
+                    foreach (var f in d.filteredFiles.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)))
+                    {
+                        var staged = Path.Combine(d.stagingDir, f.FileName);
+                        LowSpacePatch.GuardMetadata(staged);
+                        if (File.Exists(staged)) throw new ContentDownloaderException("Existing staging copy must be recovered before low-space mode.");
+                    }
+                foreach (var d in depotsToDownload)
                 {
                     var info = d.depotDownloadInfo;
                     PatchJournal.Begin(Path.Combine(root, CONFIG_DIR), new PatchReceipt(info.AppId, info.DepotId, info.ManifestId, d.previousId));
@@ -774,6 +781,16 @@ namespace DepotDownloader
                     var path = Path.Combine(root, f.FileName);
                     Directory.CreateDirectory(f.Flags.HasFlag(EDepotFileFlag.Directory) ? path : Path.GetDirectoryName(path));
                 }
+                var targets = all.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory))
+                    .Select(f => new GlobalPatch.Target(f.FileName, checked((long)f.TotalSize), f.Chunks.OrderBy(c => c.Offset)
+                        .Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray())).ToArray();
+                var sources = depotsToDownload.Where(d => d.previousManifest != null)
+                    .SelectMany(d => d.previousManifest.Files)
+                    .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
+                    .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
+                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
+                var global = GlobalPatch.Apply(root, targets, sources, cts.Token);
+                Console.WriteLine("STEAMPATCH_GLOBAL " + System.Text.Json.JsonSerializer.Serialize(global));
             }
 
             // If we're about to write all the files to the same directory, we will need to first de-duplicate any files by path

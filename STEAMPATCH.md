@@ -1,4 +1,4 @@
-# SteamPatch V0.4 (experimental lab edition)
+# SteamPatch V0.5 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -60,6 +60,15 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Installed read-only acceptance: public app 228980 depot 228983, 19,265,607 bytes / 20 chunks, zero growth/download, original ACF and source hashes unchanged. Only isolated metadata was used.
 - Dense 50 GiB test: 53,687,091,200 bytes, 512 changed 4 MiB blocks (2 GiB). Creation 23.725 s; scan/planning 95.468 s; patch plus full target revalidation 203.574 s; peak process working set 46,661,632 bytes; process CPU 32.312 s including fixture generation. Non-sparse, non-compressed, repeated synthetic source block, local payload simulation (not a CDN/network measurement). Fixture deleted after acceptance.
 - Windows launcher defaults to planning and can select installed read-only scan. It is a basic launcher, not yet the final graphical application.
+
+## V0.5 global cross-file reuse
+- The global graph runs before per-file mutation, after aggregate validation and creation of pending depot intents. It can reuse blocks across files and selected depots even if both source and destination will be rewritten. Source bytes are SHA-1 verified during candidate selection and again before each move; writes use exclusive single-link handles and flush before reporting durable-write progress.
+- Dependency edges order reads before overlapping writes; cycles use an 8 MiB default global RAM stash. No full-size staging copy is created. Blocks that cannot be safely retained or read fall back to the original per-file engine and CDN. Process termination can lose volatile stash blocks, which then require re-download.
+- Global optimization is opportunistic and bounded: maximum 250,000 target/source blocks, 1,000,000 edges, 32 candidate sources per hash/length. If the graph budget is exceeded, the global pass skips before its own file writes; the previous per-file engine remains available. These limits do not bound all app metadata or total process memory.
+- Windows local suite: 1310 cases, including 258 global cross-file differential/negative cases, an actual child-process termination after the first flushed cross-file move, and a graph-budget denial before mutation. The terminated cycle was recovered using one simulated CDN block and a retained journal.
+- Physical cross-file fixture: two 256 MiB files, 128 blocks of 4 MiB, swapped in place. Previous per-file algorithm would require 536,870,912 expanded network bytes for this specific fixture; V0.5 required zero. 64 cycles, 4 MiB peak stash, 3.249 s move phase and 4.030 s including verification. Peak test process working set 119,164,928 bytes. Synthetic local benchmark, not a live CDN speed comparison; fixture removed.
+- Real public CDN regression passed install, three planning scenarios, one-block repair, no-op and isolated ACF handoff. These public depot tests did not exercise a real cross-file cycle. NuGet reported no vulnerable application packages at the time of scanning.
+- Remaining restrictions: no writes to live Steam installations, no authenticated commercial game acceptance, no physical power-loss acceptance, no comprehensive graph for workloads exceeding the cap, and no independent security approval.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

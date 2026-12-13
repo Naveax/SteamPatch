@@ -24,6 +24,46 @@ if (args.Length == 2 && args[0] == "--large-sparse")
     Console.WriteLine($"SPARSE_PASS length={length} changed={block} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
 }
+if(args.Length==2 && args[0]=="--cross-benchmark")
+{
+    const int blockSize=4*1024*1024, count=64;
+    var dir=args[1];
+    var files=new[]{"first.bin","second.bin"};
+    var sourceBlocks=new LowSpacePatch.Block[2][];
+    var data=new byte[blockSize];
+    for(int f=0;f<2;f++)
+    {
+        sourceBlocks[f]=new LowSpacePatch.Block[count];
+        using var stream=File.Open(Path.Combine(dir,files[f]),FileMode.CreateNew,FileAccess.ReadWrite);
+        for(int i=0;i<count;i++)
+        {
+            new Random(2000+f*count+i).NextBytes(data);
+            sourceBlocks[f][i]=new((long)i*blockSize,blockSize,SHA1.HashData(data));stream.Write(data);
+        }
+        stream.Flush(true);
+    }
+    long size=(long)count*blockSize;
+    var targets=new[]{new GlobalPatch.Target(files[0],size,sourceBlocks[1]),new GlobalPatch.Target(files[1],size,sourceBlocks[0])};
+    long baselineMissing=0;
+    // V0.4 cannot reuse across two files that both survive and are rewritten.
+    for(int f=0;f<2;f++)
+    {
+        using var stream=File.Open(Path.Combine(dir,files[f]),FileMode.Open,FileAccess.Read);
+        foreach(var b in targets[f].Blocks)if(!LowSpacePatch.Matches(stream,b,b.Offset))baselineMissing+=b.Length;
+    }
+    var watch=System.Diagnostics.Stopwatch.StartNew();
+    var result=GlobalPatch.Apply(dir,targets,sourceBlocks.SelectMany((arr,i)=>arr.Select(b=>new CrossFileIndex.Source(files[i],b))),default);
+    double moveSeconds=watch.Elapsed.TotalSeconds;
+    long missing=0;
+    foreach(var t in targets)
+    {
+        using var stream=File.Open(Path.Combine(dir,t.Name),FileMode.Open,FileAccess.ReadWrite);
+        foreach(int i in LowSpacePatch.Prepare(stream,t.Length,t.Blocks,[],default))missing+=t.Blocks[i].Length;
+    }
+    if(baselineMissing!=2*size || missing!=0 || result.MovedBytes!=2*size || result.PeakStash>8*1024*1024)throw new Exception("Benchmark mismatch");
+    Console.WriteLine($"CROSS_BENCH_PASS baselineNetworkBytes={baselineMissing} globalNetworkBytes={missing} movedBytes={result.MovedBytes} cycles={result.Cycles} peakStash={result.PeakStash} moveSeconds={moveSeconds:F3} verifiedSeconds={watch.Elapsed.TotalSeconds:F3} peakWorkingSet={System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64}");
+    return;
+}
 if (args.Length == 2 && args[0] == "--physical-50g")
 {
     const int size=4*1024*1024;
@@ -75,6 +115,18 @@ if (args.Length == 2 && args[0] == "--physical-10g")
     if(LowSpacePatch.Prepare(f,(long)size*count,target,[],default).Count!=0)throw new Exception("dense full revalidation");
     Console.WriteLine($"DENSE_PASS bytes={f.Length} changed={size} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
+}
+if(args.Length==2 && args[0]=="--global-crash-worker")
+{
+    var dir=args[1];var a=new byte[4096];var b=new byte[4096];
+    new Random(345).NextBytes(a);new Random(346).NextBytes(b);
+    var aa=new LowSpacePatch.Block(0,a.Length,SHA1.HashData(a));var bb=new LowSpacePatch.Block(0,b.Length,SHA1.HashData(b));
+    PatchJournal.Begin(dir,new(7,8,9,6));
+    GlobalPatch.Apply(dir,[new("a.bin",4096,[bb]),new("b.bin",4096,[aa])],
+        [new("a.bin",aa),new("b.bin",bb)],default,8192, count=>{
+            if(count==1){Console.WriteLine("GLOBAL_DURABLE_WRITE_READY");Console.Out.Flush();Thread.Sleep(Timeout.Infinite);}
+        });
+    throw new Exception("Expected process kill");
 }
 if (args.Length == 3 && args[0] == "--crash-worker")
 {
@@ -344,6 +396,98 @@ try
         Check(File.ReadAllBytes(victim).SequenceEqual(a),"symlink victim unchanged");
         Console.WriteLine("SYMLINK_DENIAL_PASS");
     }
+    var globalRoot=Path.Combine(root,"global");Directory.CreateDirectory(globalRoot);
+    var fileNames=new[]{"a.bin","b.bin","c.bin","d.bin"};
+    void GlobalCase(byte[][][] old,byte[][][] desired,int limit,bool expectNoFetch,bool corrupt=false,bool repeat=false)
+    {
+        for(int i=0;i<old.Length;i++)File.WriteAllBytes(Path.Combine(globalRoot,fileNames[i]),old[i].SelectMany(x=>x).ToArray());
+        var sources=old.SelectMany((arr,i)=>Manifest(arr).Select(b=>new CrossFileIndex.Source(fileNames[i],b))).ToArray();
+        var targets=desired.Select((arr,i)=>new GlobalPatch.Target(fileNames[i],arr.Sum(x=>(long)x.Length),Manifest(arr))).ToArray();
+        if(corrupt && old[0].Length>0){using var f=File.OpenWrite(Path.Combine(globalRoot,fileNames[0]));f.WriteByte((byte)(old[0][0][0]^255));}
+        var result=GlobalPatch.Apply(globalRoot,targets,sources,default,limit);
+        Check(result.PeakStash<=limit,"global stash bound");
+        if(repeat)GlobalPatch.Apply(globalRoot,targets,sources,default,limit);
+        int fetches=0;
+        for(int i=0;i<desired.Length;i++)
+        {
+            var t=targets[i];
+            using(var f=File.Open(Path.Combine(globalRoot,t.Name),FileMode.OpenOrCreate,FileAccess.ReadWrite))
+            {
+                // Existing per-file fallback is exactly the path used by ContentDownloader.
+                var miss=LowSpacePatch.Prepare(f,t.Length,t.Blocks,Manifest(old[i]),default);
+                fetches+=miss.Count;
+                foreach(int j in miss){f.Position=t.Blocks[j].Offset;f.Write(desired[i][j]);}
+                f.Flush(true);
+            }
+            Check(File.ReadAllBytes(Path.Combine(globalRoot,t.Name)).SequenceEqual(desired[i].SelectMany(x=>x)),"global final bytes");
+        }
+        if(expectNoFetch)Check(fetches==0,"global must reuse all blocks");
+        passed++;
+    }
+    var ga=Bytes(4096);var gb=Bytes(4096);var gc=Bytes(3072);var gd=Bytes(1536);
+    GlobalCase([[ga],[gb]],[[gb],[ga]],8192,true);
+    GlobalCase([[ga],[gb],[gc]],[[gb],[gc],[ga]],8192,true);
+    GlobalCase([[ga,gb],[gc,gd]],[[gd,ga],[gb,gc]],8192,true);
+    GlobalCase([[ga],[gb]],[[gb],[ga]],0,false);
+    GlobalCase([[ga],[gb]],[[gb],[ga]],8192,false,true);
+    GlobalCase([[ga],[gb]],[[gb],[ga]],8192,true,false,true);
+    for(int round=0;round<250;round++)
+    {
+        var old=Enumerable.Range(0,4).Select(_=>Enumerable.Range(0,rng.Next(2,12)).Select(_=>Bytes(rng.Next(32,2049))).ToArray()).ToArray();
+        var mixed=old.SelectMany(x=>x).OrderBy(_=>rng.Next()).ToArray();
+        var desired=Enumerable.Range(0,4).Select(i=>mixed.Where((_,j)=>j%4==i).ToArray()).ToArray();
+        bool limited=round%5==0, broken=round%7==0;
+        GlobalCase(old,desired,limited?0:8*1024*1024,!limited&&!broken,broken,round%11==0);
+    }
+    // Reject duplicate targets and cancellation before mutation.
+    File.WriteAllBytes(Path.Combine(globalRoot,"a.bin"),ga);
+    var gt=new GlobalPatch.Target("a.bin",ga.Length,Manifest([ga]));
+    bool dup=false;
+    try{GlobalPatch.Apply(globalRoot,[gt,gt],[],default);}catch(InvalidDataException){dup=true;}
+    Check(dup&&File.ReadAllBytes(Path.Combine(globalRoot,"a.bin")).SequenceEqual(ga),"duplicate global target rejected");passed++;
+    using(var cancel=new CancellationTokenSource())
+    {
+        cancel.Cancel();bool denied=false;
+        try{GlobalPatch.Apply(globalRoot,[gt],[],cancel.Token);}catch(OperationCanceledException){denied=true;}
+        Check(denied&&File.ReadAllBytes(Path.Combine(globalRoot,"a.bin")).SequenceEqual(ga),"cancel before global mutation");passed++;
+    }
+    Console.WriteLine("GLOBAL_CROSS_FILE_PASS 258 cases");
+    var crashGlobal=Path.Combine(root,"global-crash");Directory.CreateDirectory(crashGlobal);
+    var cga=new byte[4096];var cgb=new byte[4096];new Random(345).NextBytes(cga);new Random(346).NextBytes(cgb);
+    File.WriteAllBytes(Path.Combine(crashGlobal,"a.bin"),cga);File.WriteAllBytes(Path.Combine(crashGlobal,"b.bin"),cgb);
+    var cgStart=new System.Diagnostics.ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true};
+    foreach(var arg in new[]{typeof(Program).Assembly.Location,"--global-crash-worker",crashGlobal})cgStart.ArgumentList.Add(arg);
+    using(var child=System.Diagnostics.Process.Start(cgStart))
+    {
+        try
+        {
+            var ready=child.StandardOutput.ReadLineAsync();
+            Check(ready.Wait(TimeSpan.FromSeconds(15))&&ready.Result=="GLOBAL_DURABLE_WRITE_READY","global crash ready");
+            child.Kill(true);Check(child.WaitForExit(15000),"global child stopped");
+        }
+        finally{if(!child.HasExited){child.Kill(true);child.WaitForExit();}}
+    }
+    Check(PatchJournal.Read(crashGlobal,7,8,9)!=null,"global journal retained");
+    var cgt=new[]{new GlobalPatch.Target("a.bin",4096,Manifest([cgb])),new GlobalPatch.Target("b.bin",4096,Manifest([cga]))};
+    var cgs=new[]{new CrossFileIndex.Source("a.bin",Manifest([cga])[0]),new CrossFileIndex.Source("b.bin",Manifest([cgb])[0])};
+    GlobalPatch.Apply(crashGlobal,cgt,cgs,default,8192);
+    int recoveredNetwork=0;
+    for(int i=0;i<2;i++)
+    {
+        var t=cgt[i];using var f=File.Open(Path.Combine(crashGlobal,t.Name),FileMode.Open,FileAccess.ReadWrite);
+        var miss=LowSpacePatch.Prepare(f,t.Length,t.Blocks,[],default);
+        foreach(int j in miss){f.Position=t.Blocks[j].Offset;f.Write(i==0?cgb:cga);recoveredNetwork++;}
+        f.Flush(true);
+        Check(LowSpacePatch.Prepare(f,t.Length,t.Blocks,[],default).Count==0,"global recovery final");
+    }
+    Check(recoveredNetwork==1,"one lost volatile stash block recovered via simulated CDN");
+    PatchJournal.Complete(crashGlobal,7,8,9);
+    Check(PatchJournal.Read(crashGlobal,7,8,9)==null,"global recovery receipt cleared");passed++;
+    Console.WriteLine("GLOBAL_PROCESS_KILL_RECOVERY_PASS");
+    var huge=Enumerable.Range(0,250001).Select(i=>new LowSpacePatch.Block(i,1,new byte[20])).ToArray();
+    var skipped=GlobalPatch.Apply(globalRoot,[new("a.bin",huge.Length,huge)],[],default);
+    Check(skipped.Skipped&&File.ReadAllBytes(Path.Combine(globalRoot,"a.bin")).SequenceEqual(ga),"global cap pre-mutation fallback");passed++;
+    Console.WriteLine("GLOBAL_GRAPH_LIMIT_PASS");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }
