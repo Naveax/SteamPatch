@@ -138,7 +138,8 @@ namespace DepotDownloader
 
             var ready = new Queue<int>(Enumerable.Range(0, moves.Count).Where(i => degree[i] == 0));
             var pending = new HashSet<int>(Enumerable.Range(0, moves.Count));
-            var candidatesLeft = new Queue<int>(Enumerable.Range(0, moves.Count));
+            var candidatesLeft = new Queue<int>(Enumerable.Range(0, moves.Count)
+                .Where(i => moves[i].Source != null && edges[i].Count != 0));
             var released = new bool[moves.Count];
             var stash = new Dictionary<int, byte[]>();
             var diskStash = new HashSet<int>();

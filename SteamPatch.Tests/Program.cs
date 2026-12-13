@@ -851,6 +851,88 @@ try
         passed++;
     }
     Console.WriteLine($"DISK_BUDGET_PASS 214 cases unit={diskVolume.AllocationUnit} free={diskVolume.FreeBytes}");
+    var mixedLab=Path.Combine(root,"mixed-cache-cycle");Directory.CreateDirectory(mixedLab);
+    var qa=Bytes(1024);var qb=Bytes(1024);var qc=Bytes(1024);var qd=Bytes(1024);
+    // The cache sink has an incoming dependency from a real cyclic reader.
+    var cachedX=Bytes(1024);
+    var mixedOriginal=new[]{qa,qb,qc,qd}.SelectMany(v=>v).ToArray();
+    var mixedExpected=new[]{cachedX,qc.Concat(qd).ToArray(),qa.Concat(qb).ToArray()};
+    var mixedBlocks=Manifest(mixedExpected);
+    var mixedDonors=Manifest([qa.Concat(qb).ToArray(),qc.Concat(qd).ToArray()]);
+    foreach(bool globalMode in new[]{false,true})
+    {
+        var lab=Path.Combine(mixedLab,globalMode?"global":"single");Directory.CreateDirectory(lab);
+        var path=Path.Combine(lab,"payload.bin");File.WriteAllBytes(path,mixedOriginal);
+        var mixedCache=new DurableStash(lab,[dr],8192);
+        Check(mixedCache.TrySave(mixedBlocks[0],cachedX),"seed recovered sink");
+        mixedCache=new DurableStash(lab,[dr],8192);
+        if(globalMode)
+        {
+            var result=GlobalPatch.Apply(lab,[new("payload.bin",5120,mixedBlocks)],
+                mixedDonors.Select(b=>new CrossFileIndex.Source("payload.bin",b)),default,durable:mixedCache);
+            Check(result.Deferred==0,"mixed global zero deferred");
+        }
+        using(var f=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            Check(LowSpacePatch.Prepare(f,5120,mixedBlocks,mixedDonors,default,mixedCache).Count==0,"mixed cached cycle zero CDN");
+        Check(File.ReadAllBytes(path).SequenceEqual(mixedExpected.SelectMany(v=>v)),"mixed cached cycle bytes");
+        mixedCache.Complete();passed++;
+    }
+    Console.WriteLine("RECOVERED_CACHE_CYCLE_PASS 2 cases");
+    // Abort after a flushed destination write, before cache release.
+    foreach(bool globalMode in new[]{false,true})
+    {
+        var faultLab=Path.Combine(root,globalMode?"global-io-fault":"single-io-fault");Directory.CreateDirectory(faultLab);
+        var path=Path.Combine(faultLab,"payload.bin");
+        var originalBlocks=Manifest([da,db]);var finalBlocks=Manifest([db,da]);
+        var gaBlock=Manifest([da]);var gbBlock=Manifest([db]);
+        var faultTargets=new GlobalPatch.Target[]{new("a.bin",4096,gbBlock),new("b.bin",4096,gaBlock)};
+        var faultSources=new CrossFileIndex.Source[]{new("a.bin",gaBlock[0]),new("b.bin",gbBlock[0])};
+        if(globalMode){File.WriteAllBytes(Path.Combine(faultLab,"a.bin"),da);File.WriteAllBytes(Path.Combine(faultLab,"b.bin"),db);}
+        else File.WriteAllBytes(path,[..da,..db]);
+        PatchJournal.Begin(faultLab,dr);
+        var faultCache=new DurableStash(faultLab,[dr],8192);
+        bool aborted=false;
+        try
+        {
+            Action<int> inject=count=>{if(count==1)throw new IOException("Injected post-flush failure");};
+            if(globalMode)GlobalPatch.Apply(faultLab,faultTargets,faultSources,default,durableWriteProgress:inject,durable:faultCache);
+            else
+            {
+                using var f=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+                LowSpacePatch.Prepare(f,8192,finalBlocks,originalBlocks,default,faultCache,inject);
+            }
+        }
+        catch(IOException e) when(e.Message=="Injected post-flush failure"){aborted=true;}
+        Check(aborted&&PatchJournal.Read(faultLab,7,8,9)==dr,"fault preserves pending receipt");
+        faultCache=new DurableStash(faultLab,[dr],8192);
+        Check(faultCache.Bytes==4096,"fault preserves cycle data");
+        if(globalMode)
+        {
+            GlobalPatch.Apply(faultLab,faultTargets,faultSources,default,durable:faultCache);
+            foreach(var target in faultTargets)
+            {
+                using var f=File.Open(Path.Combine(faultLab,target.Name),FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+                Check(LowSpacePatch.Prepare(f,target.Length,target.Blocks,[],default,faultCache).Count==0,"global fault recovery zero CDN");
+            }
+            Check(File.ReadAllBytes(Path.Combine(faultLab,"a.bin")).SequenceEqual(db)&&File.ReadAllBytes(Path.Combine(faultLab,"b.bin")).SequenceEqual(da),"global fault recovery exact bytes");
+        }
+        else
+        {
+            using(var f=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                Check(LowSpacePatch.Prepare(f,8192,finalBlocks,originalBlocks,default,faultCache).Count==0,"fault recovery zero CDN");
+            Check(File.ReadAllBytes(path).SequenceEqual(db.Concat(da)),"fault recovery exact bytes");
+        }
+        faultCache.Complete();PatchJournal.Complete(faultLab,7,8,9);passed++;
+    }
+    Console.WriteLine("POST_FLUSH_IO_RECOVERY_PASS 2 cases");
+    var badDonorPath=Path.Combine(root,"malformed-donor.bin");File.WriteAllBytes(badDonorPath,da);
+    using(var f=File.Open(badDonorPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    {
+        var malformedDonors=new LowSpacePatch.Block[]{null,new(-1,4096,SHA1.HashData(db)),new(long.MaxValue,4096,SHA1.HashData(db)),new(0,4096,null),new(0,0,SHA1.HashData(db))};
+        Check(LowSpacePatch.Prepare(f,4096,Manifest([db]),malformedDonors,default).SequenceEqual(new[]{0}),"malformed donor safe fallback");
+        Check(!LowSpacePatch.Matches(f,new(0,-1,SHA1.HashData(da)),0),"invalid match denied");passed++;
+    }
+    Console.WriteLine("MALFORMED_SINGLE_DONOR_PASS");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

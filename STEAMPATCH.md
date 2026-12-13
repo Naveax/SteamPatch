@@ -1,4 +1,4 @@
-# SteamPatch V0.12 (experimental lab edition)
+# SteamPatch V0.13 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -124,6 +124,13 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows offline suite 1977 PASS, including 214 new allocation cases (200 randomized 64-bit invariants, actual native volume/file allocation queries, rounding, sparse/unknown, overflow and exact admission boundaries). NTFS allocation unit 4096 bytes.
 - Actual public CDN fixture app 1007/depot 1004: 67,863,136 logical bytes, estimated allocation growth 67,878,912 bytes, reserve 67,108,864 bytes. A 128 MiB effective cap denied before payload, config or pending-intent creation; 130 MiB admitted and installed successfully. Repair, zero-download validation and fresh ACF handoff also passed.
 - V0.11 exact Windows/Linux CI passed. V0.12 Linux native ABI acceptance depends on matching CI. Space estimates assume one underlying volume, and cannot guarantee free space against unrelated writers, nested mount points, filesystem metadata/COW overhead or quota changes. A physically constrained disk, disk-full injection, 300 GiB dense run, and live Steam recognition remain untested.
+
+## V0.13 recovered-cache dependency scheduling
+- A new mixed dependency fixture reproduced a V0.12 failure: a recovered-cache destination without a physical source was incorrectly selected as a cycle breaker (FileStream.Position = -1). The baseline single-file run exited 1. Both local and global schedulers now restrict cycle-break candidates to physical readers with outgoing dependencies, and the local scheduler uses a bounded-by-move-count candidate queue instead of repeated scans. Both mixed recovery cases pass with exact target bytes and zero simulated CDN blocks.
+- The single-file donor index ignores malformed hashes, lengths and offsets; invalid match requests return false before buffer allocation.
+- Local Windows suite 1982 PASS: five additional cases include both mixed-cache graphs, two injected post-flush IOException recovery scenarios, and malformed donor fallback. Post-flush failures preserve the pending journal and durable cycle bytes, then recover with zero simulated CDN data. These are controlled exceptions, not physical disk-full or power-loss tests.
+- Actual public CDN regression passed including low-space admission, repair, no-op, and current public handoff. V0.12 exact Windows/Linux CI passed. Production remains NO-GO.
+- The initial baseline command completion was unconfirmed by the remote agent. State was inspected before starting a separate baseline test process, whose recorded exit 1 and exception established the failure. No duplicate GitHub run was triggered.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

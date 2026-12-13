@@ -109,7 +109,7 @@ namespace DepotDownloader
         }
         internal static bool Matches(FileStream f, Block b, long offset)
         {
-            if (offset < 0 || offset > f.Length || b.Length > f.Length - offset) return false;
+            if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes || offset < 0 || offset > f.Length || b.Length > f.Length - offset) return false;
             var buffer = ArrayPool<byte>.Shared.Rent(b.Length);
             try
             {
@@ -147,6 +147,9 @@ namespace DepotDownloader
             var source = new Dictionary<string, List<Block>>();
             foreach (var b in old)
             {
+                token.ThrowIfCancellationRequested();
+                if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
+                    b.Offset < 0 || b.Offset > long.MaxValue - b.Length) continue;
                 var k = Convert.ToHexString(b.Hash);
                 if (!source.TryGetValue(k, out var entries)) source[k] = entries = new();
                 entries.Add(b);
@@ -193,6 +196,7 @@ namespace DepotDownloader
             if (f.Length < targetLength) f.SetLength(targetLength);
             var ready = new Queue<int>(degree.Where(x => x.Value == 0).Select(x => x.Key));
             var pending = new HashSet<int>(moves.Keys);
+            var cycleCandidates = new Queue<int>(moves.Keys.Where(i => moves[i].Source >= 0 && edges[i].Count != 0));
             const int stashLimit = 8 * 1024 * 1024;
             int stashBytes = 0;
             var stash = new Dictionary<int, byte[]>();
@@ -221,7 +225,10 @@ namespace DepotDownloader
                 token.ThrowIfCancellationRequested();
                 if (ready.Count == 0)
                 {
-                    int cycle = pending.First(i => !released.Contains(i));
+                    while (cycleCandidates.Count > 0 && (!pending.Contains(cycleCandidates.Peek()) || released.Contains(cycleCandidates.Peek())))
+                        cycleCandidates.Dequeue();
+                    if (cycleCandidates.Count == 0) throw new InvalidDataException("Single-file dependency graph stalled.");
+                    int cycle = cycleCandidates.Dequeue();
                     var block = targets[cycle];
                     if (durable != null ? durable.CanSave(block) : block.Length <= stashLimit - stashBytes)
                     {
