@@ -1,1 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable></PropertyGroup><ItemGroup><Compile Include="../DepotDownloader/LowSpacePatch.cs" Link="LowSpacePatch.cs" /><Compile Include="../DepotDownloader/PatchJournal.cs" Link="PatchJournal.cs" /><Compile Include="../DepotDownloader/CrossFileIndex.cs" Link="CrossFileIndex.cs" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable></PropertyGroup><ItemGroup><Compile Include="../DepotDownloader/LowSpacePatch.cs" Link="LowSpacePatch.cs" />
+<Compile Include="../DepotDownloader/CredentialProtection.cs" Link="CredentialProtection.cs" /><Compile Include="../DepotDownloader/PatchJournal.cs" Link="PatchJournal.cs" /><Compile Include="../DepotDownloader/CrossFileIndex.cs" Link="CrossFileIndex.cs" /></ItemGroup><ItemGroup>
+  <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+</ItemGroup></Project>

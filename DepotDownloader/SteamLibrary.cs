@@ -13,7 +13,12 @@ namespace DepotDownloader
 {
     internal static class SteamLibrary
     {
-        internal record InstalledGame(uint AppId, string Name, string Library, string Directory, ulong BuildId, Dictionary<uint, ulong> Depots);
+        internal record InstalledGame(uint AppId, string Name, string Library, string Directory, ulong BuildId, Dictionary<uint, ulong> Depots,
+            ulong StateFlags, ulong TargetBuildId, ulong BytesToDownload, ulong BytesDownloaded, string Branch)
+        {
+            // Local ACF observation only; it is not a fresh Steam server version query.
+            public bool UpdateHint => (StateFlags & 2) != 0 || (TargetBuildId != 0 && TargetBuildId != BuildId) || BytesToDownload > BytesDownloaded;
+        }
 
         static string Value(KeyValue node, string key) => node[key].Value ?? "";
         static ulong Number(KeyValue node, string key) => ulong.TryParse(Value(node, key), out var n) ? n : 0;
@@ -51,10 +56,14 @@ namespace DepotDownloader
                     foreach (var depot in state["InstalledDepots"].Children)
                         if (uint.TryParse(depot.Name, out var depotId) && Number(depot, "manifest") is var gid && gid != 0)
                             depots[depotId] = gid;
-                    result.Add(new(id, Value(state, "name"), library, dir, Number(state, "buildid"), depots));
+                    var branch = Value(state["UserConfig"], "BetaKey");
+                    if (string.IsNullOrEmpty(branch)) branch = "public";
+                    result.Add(new(id, Value(state, "name"), library, dir, Number(state, "buildid"), depots,
+                        Number(state, "StateFlags"), Number(state, "TargetBuildID"), Number(state, "BytesToDownload"),
+                        Number(state, "BytesDownloaded"), branch));
                 }
             }
-            return result.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AppId).ToList();
+            return result.OrderByDescending(x => x.UpdateHint).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AppId).ToList();
         }
 
         internal static string DefaultRoot()

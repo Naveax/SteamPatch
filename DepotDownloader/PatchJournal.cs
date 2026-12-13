@@ -16,6 +16,7 @@ namespace DepotDownloader
         internal static PatchReceipt Read(string root, uint app, uint depot, ulong target)
         {
             var path = Name(root, depot);
+            LowSpacePatch.GuardMetadata(path);
             if (!File.Exists(path)) return null;
             var receipt = JsonSerializer.Deserialize<PatchReceipt>(File.ReadAllText(path));
             if (receipt == null || receipt.App != app || receipt.Depot != depot || receipt.Target != target)

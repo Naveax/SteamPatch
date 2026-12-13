@@ -21,6 +21,13 @@ namespace DepotDownloader
 
         static async Task<int> Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--lab-finalize")
+            {
+                if (args.Length != 5 || !uint.TryParse(args[2], out var app) || !ulong.TryParse(args[3], out var build)) return 1;
+                try { return LabHandoff.Finalize(args[1], app, build, args[4]); }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+            }
+
             if (args.Length > 0 && args[0] == "--list-installed")
             {
                 if (args.Length > 2) return 1;
@@ -44,7 +51,7 @@ namespace DepotDownloader
 
             DebugLog.Enabled = false;
 
-            AccountSettingsStore.LoadFromFile("account.config");
+
 
             #region Common Options
 
@@ -73,6 +80,12 @@ namespace DepotDownloader
             var username = GetParameter<string>(args, "-username") ?? GetParameter<string>(args, "-user");
             var password = GetParameter<string>(args, "-password") ?? GetParameter<string>(args, "-pass");
             ContentDownloader.Config.RememberPassword = HasParameter(args, "-remember-password");
+            if (ContentDownloader.Config.RememberPassword && !OperatingSystem.IsWindows())
+            {
+                Console.Error.WriteLine("Persistent login is not supported on this platform; use an ephemeral QR or credential session.");
+                return 1;
+            }
+            AccountSettingsStore.LoadFromFile("steampatch-account-v1.dpapi", ContentDownloader.Config.RememberPassword);
             ContentDownloader.Config.UseQrCode = HasParameter(args, "-qr");
             ContentDownloader.Config.SkipAppConfirmation = HasParameter(args, "-no-mobile");
 
@@ -165,6 +178,8 @@ namespace DepotDownloader
             if (ContentDownloader.Config.LowSpace)
             {
                 LowSpacePatch.GuardPath(ContentDownloader.Config.InstallDirectory, "steampatch-probe");
+                LowSpacePatch.GuardMetadata(Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader"));
+                LowSpacePatch.GuardMetadata(Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader", "depot.config"));
                 var lockPath = Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lock");
                 if (File.Exists(lockPath) && (File.GetAttributes(lockPath) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Unsafe lock path.");
@@ -172,6 +187,7 @@ namespace DepotDownloader
             using var patchLock = !string.IsNullOrWhiteSpace(ContentDownloader.Config.InstallDirectory) &&
                 File.Exists(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lab"))
                 ? File.Open(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None) : null;
+            if (ContentDownloader.Config.LowSpace && patchLock != null) LowSpacePatch.RequireSingleLink(patchLock);
             ContentDownloader.Config.VerifyAll = HasParameter(args, "-verify-all") || HasParameter(args, "-verify_all") || HasParameter(args, "-validate");
 
             if (HasParameter(args, "-use-lancache"))

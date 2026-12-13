@@ -1,4 +1,4 @@
-# SteamPatch V0.2 (experimental lab edition)
+# SteamPatch V0.3 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -37,6 +37,17 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Installed Steam inventory: 53 app records across two libraries; fixture also checked path rejection and 64-bit manifest IDs.
 - Cached-source import: 19,265,607 bytes verified in an isolated copy, zero network payload.
 - Windows GUI construction smoke test passed for source and single-file self-contained packaging.
+
+## V0.3 acceptance and limitations
+- Local inventory now exposes installed/target build, download byte counts, branch and a local ACF update hint. This is not a fresh server version check.
+- --lab-finalize LAB APP BUILD EXPECTED_ACF_SHA256 verifies the exact installed depot set, rejects pending transactions and validates every target file before replacing a copied ACF under LAB/.DepotDownloader. The original is backed up. BUILD is a caller-provided fixture ID, not proof of a Steam-authorized live build. Live appmanifest writes remain prohibited.
+- Windows handle-level hardlink rejection, Windows reserved/ambiguous path rejection, metadata reparse-point checks, and Linux statx link-count validation (Linux acceptance depends on CI).
+- Explicit persistent Windows login uses DPAPI CurrentUser encryption in a new isolated store. Ephemeral sessions do not write credentials; Linux persistent login fails closed. No legacy plaintext migration. Local Windows DPAPI roundtrip and tamper tests passed using synthetic data, not an actual Steam account.
+- Local Windows regression count: 1037. Three real child-process termination/recovery fixtures passed (intent, resize, partial write); this is not a physical power-loss test.
+- Dense 10 GiB fixture: 4 MiB changed, full target revalidation, 36.014 s patch + verification; file creation 5.930 s. No sparse/compressed flag. Fixture cleaned.
+- Real public depot 228989 transition: 5753583882400741046 -> 2779919052309208394, 25,781,401 bytes downloaded uncompressed; 242 bytes reused; final SHA-1 validation passed. Both manifests are authorized anonymous content; not a commercial game acceptance.
+- Reproducible optional CDN acceptance: powershell -NoProfile -File tests/Invoke-CdnAcceptance.ps1 (downloads public test data, never executes it, deletes only its unique temporary fixture).
+- NuGet vulnerability scan of app and test project reported no vulnerable packages at scan time; not an independent security audit.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

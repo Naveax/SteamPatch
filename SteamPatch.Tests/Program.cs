@@ -24,6 +24,41 @@ if (args.Length == 2 && args[0] == "--large-sparse")
     Console.WriteLine($"SPARSE_PASS length={length} changed={block} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
 }
+if (args.Length == 2 && args[0] == "--physical-10g")
+{
+    const int size=4*1024*1024;
+    const int count=2560;
+    var timer=System.Diagnostics.Stopwatch.StartNew();
+    var block=new byte[size]; new Random(391).NextBytes(block);
+    var digest=SHA1.HashData(block);
+    var changed=new byte[size];new Random(392).NextBytes(changed);
+    using var f=new FileStream(args[1],FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1024*1024);
+    for(int i=0;i<count;i++)f.Write(block);
+    f.Flush(true);
+    if((File.GetAttributes(args[1]) & (FileAttributes.SparseFile | FileAttributes.Compressed))!=0)throw new Exception("Not a dense fixture");
+    Console.WriteLine($"DENSE_CREATED bytes={f.Length} seconds={timer.Elapsed.TotalSeconds:F3}");
+    timer.Restart();
+    var source=Enumerable.Range(0,count).Select(i=>new LowSpacePatch.Block((long)i*size,size,digest)).ToArray();
+    var target=source.ToArray(); target[1000]=target[1000] with {Hash=SHA1.HashData(changed)};
+    var missing=LowSpacePatch.Prepare(f,(long)size*count,target,source,default);
+    if(!missing.SequenceEqual(new[]{1000}))throw new Exception("dense plan mismatch");
+    f.Position=target[1000].Offset;f.Write(changed);f.Flush(true);
+    if(LowSpacePatch.Prepare(f,(long)size*count,target,[],default).Count!=0)throw new Exception("dense full revalidation");
+    Console.WriteLine($"DENSE_PASS bytes={f.Length} changed={size} seconds={timer.Elapsed.TotalSeconds:F3}");
+    return;
+}
+if (args.Length == 3 && args[0] == "--crash-worker")
+{
+    var lab = args[1];
+    var phase = args[2];
+    PatchJournal.Begin(lab,new PatchReceipt(7,8,9,6));
+    using var f = File.Open(Path.Combine(lab,"crash.bin"),FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+    if (phase != "intent") { f.SetLength(8192); f.Flush(true); }
+    if (phase == "partial") { f.Position=2048; f.Write(new byte[111]); f.Flush(true); }
+    Console.WriteLine("CRASH_POINT_READY"); Console.Out.Flush();
+    System.Threading.Thread.Sleep(Timeout.Infinite);
+    return;
+}
 var rng = new Random(83921);
 var root = Path.Combine(Path.GetTempPath(), "SteamPatch-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -140,6 +175,92 @@ try
     Check(LowSpacePatch.RequiredGrowth(120,100)==0,"shrink"); passed++;
     Check(LowSpacePatch.RequiredGrowth(100,100,true)==100,"sparse conservative growth"); passed++;
     Check(LowSpacePatch.RequiredGrowth(0,300L*1024*1024*1024)==300L*1024*1024*1024,"64-bit growth"); passed++;
+    foreach(var phase in new[]{"intent","resize","partial"})
+    {
+        var lab=Path.Combine(root,"crash-"+phase); Directory.CreateDirectory(lab);
+        var path=Path.Combine(lab,"crash.bin");
+        var original=new[]{Bytes(4096)};
+        var desired=new[]{Bytes(4096),Bytes(4096)};
+        File.WriteAllBytes(path,original[0]);
+        var start=new System.Diagnostics.ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true};
+        foreach(var arg in new[]{typeof(Program).Assembly.Location,"--crash-worker",lab,phase}) start.ArgumentList.Add(arg);
+        using var child=System.Diagnostics.Process.Start(start);
+        try
+        {
+            var ready=child.StandardOutput.ReadLineAsync();
+            Check(ready.Wait(TimeSpan.FromSeconds(15)) && ready.Result=="CRASH_POINT_READY","child reached crash point");
+            child.Kill(true); Check(child.WaitForExit(15000),"child terminated");
+        }
+        finally { if(!child.HasExited){child.Kill(true);child.WaitForExit();} }
+        Check(PatchJournal.Read(lab,7,8,9)!=null,"intent retained after process kill");
+        using(var f=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+        {
+            var target=Manifest(desired);
+            foreach(var i in LowSpacePatch.Prepare(f,8192,target,Manifest(original),default))
+            {f.Position=target[i].Offset;f.Write(desired[i]);}
+            f.Flush(true);
+            Check(LowSpacePatch.Prepare(f,8192,target,[],default).Count==0,"recovered target");
+        }
+        Check(File.ReadAllBytes(path).SequenceEqual(desired.SelectMany(x=>x)),"crash final bytes");
+        PatchJournal.Complete(lab,7,8,9);
+        Check(PatchJournal.Read(lab,7,8,9)==null,"crash journal cleared");
+        Console.WriteLine("PROCESS_KILL_RECOVERY_PASS "+phase); passed++;
+    }
+    if(OperatingSystem.IsWindows())
+    {
+        foreach(var path in new[]{"NUL.txt","folder/COM1.txt","alias. ","folder/LPT9","x:stream"})
+        {
+            bool refused=false;
+            try{LowSpacePatch.GuardPath(root,path);}catch(InvalidDataException){refused=true;}
+            Check(refused,"Windows alias rejected "+path); passed++;
+        }
+        var victim=Path.Combine(root,"victim.bin"); var link=Path.Combine(root,"alias.bin");
+        File.WriteAllBytes(victim,a);
+        var start=new System.Diagnostics.ProcessStartInfo("cmd.exe"){UseShellExecute=false,RedirectStandardOutput=true};
+        foreach(var arg in new[]{"/d","/c","mklink","/H",link,victim})start.ArgumentList.Add(arg);
+        using(var child=System.Diagnostics.Process.Start(start)){child.WaitForExit();Check(child.ExitCode==0,"hardlink fixture");}
+        using(var f=File.Open(link,FileMode.Open,FileAccess.ReadWrite))
+        {
+            bool denied=false;
+            try{LowSpacePatch.Prepare(f,b.Length,Manifest([b]),[],default);}catch(IOException){denied=true;}
+            Check(denied,"hardlink denied"); passed++;
+        }
+        Check(File.ReadAllBytes(victim).SequenceEqual(a),"hardlink original unchanged");
+        Console.WriteLine("WINDOWS_HARDLINK_DENIAL_PASS");
+    }
+    if(OperatingSystem.IsWindows())
+    {
+        var secret=Bytes(128);
+        var cipher=CredentialProtection.Protect(secret);
+        Check(!cipher.SequenceEqual(secret) && CredentialProtection.Unprotect(cipher).SequenceEqual(secret),"DPAPI roundtrip"); passed++;
+        cipher[cipher.Length/2]^=255;
+        bool denied=false;
+        try{CredentialProtection.Unprotect(cipher);}catch(CryptographicException){denied=true;}
+        Check(denied,"DPAPI tamper denial"); passed++;
+        Console.WriteLine("DPAPI_ROUNDTRIP_TAMPER_PASS");
+    }
+    else
+    {
+        bool denied=false;
+        try{CredentialProtection.Protect(Bytes(128));}catch(PlatformNotSupportedException){denied=true;}
+        Check(denied,"no plaintext fallback"); passed++;
+    }
+    if(OperatingSystem.IsLinux())
+    {
+        var victim=Path.Combine(root,"linux-victim.bin"); var link=Path.Combine(root,"linux-alias.bin");
+        File.WriteAllBytes(victim,a);
+        var start=new System.Diagnostics.ProcessStartInfo("ln"){UseShellExecute=false};
+        start.ArgumentList.Add(victim);start.ArgumentList.Add(link);
+        using(var child=System.Diagnostics.Process.Start(start)){child.WaitForExit();Check(child.ExitCode==0,"Linux hardlink fixture");}
+        using(var f=File.Open(link,FileMode.Open,FileAccess.ReadWrite))
+        {
+            bool denied=false;
+            try{LowSpacePatch.Prepare(f,b.Length,Manifest([b]),[],default);}catch(IOException){denied=true;}
+            Check(denied,"Linux hardlink denied"); passed++;
+        }
+        Check(File.ReadAllBytes(victim).SequenceEqual(a),"Linux hardlink original unchanged");
+        Console.WriteLine("LINUX_HARDLINK_DENIAL_PASS");
+    }
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

@@ -8,6 +8,8 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Threading;
 
@@ -18,6 +20,59 @@ namespace DepotDownloader
         internal record Block(long Offset, int Length, byte[] Hash);
         internal record Move(int Index, long Source);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInfoWin
+        {
+            public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh,
+                Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfoWin info);
+
+        [StructLayout(LayoutKind.Explicit, Size = 256)]
+        struct Statx
+        {
+            [FieldOffset(0)] public uint Mask;
+            [FieldOffset(16)] public uint Links;
+        }
+
+        [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
+        static extern int StatxLinux(int fd, string path, int flags, uint mask, out Statx data);
+
+        internal static void RequireSingleLink(FileStream file)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                if (!GetFileInformationByHandle(file.SafeFileHandle, out var info) ||
+                    info.Links != 1 || (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Unsafe hard-linked or reparse-point file handle.");
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                const int emptyPath = 0x1000;
+                const uint linkMask = 0x4;
+                if (StatxLinux(file.SafeFileHandle.DangerousGetHandle().ToInt32(), "", emptyPath, linkMask, out var info) != 0 ||
+                    (info.Mask & linkMask) == 0 || info.Links != 1)
+                    throw new IOException("Unsafe hard-linked file or link count unavailable.");
+            }
+            else throw new PlatformNotSupportedException("Low-space handle validation requires Windows or Linux.");
+        }
+
+        internal static void GuardMetadata(string full)
+        {
+            for (string p = Path.GetFullPath(full); !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+            {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(p); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Reparse point in protected path.");
+            }
+        }
+
         internal static long RequiredGrowth(long existing, long target, bool sparse = false)
         {
             if (existing < 0 || target < 0) throw new InvalidDataException("Negative file length.");
@@ -26,7 +81,9 @@ namespace DepotDownloader
 
         internal static void GuardPath(string root, string relative)
         {
-            if (Path.IsPathRooted(relative)) throw new InvalidDataException("Rooted manifest path.");
+            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(p => p is "." or ".." || string.IsNullOrEmpty(p)))
+                throw new InvalidDataException("Rooted or ambiguous manifest path.");
             var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             var full = Path.GetFullPath(Path.Combine(fullRoot, relative));
             var prefix = fullRoot + Path.DirectorySeparatorChar;
@@ -37,12 +94,18 @@ namespace DepotDownloader
                         p.Equals(".steampatch-lab", StringComparison.OrdinalIgnoreCase) ||
                         p.Equals(".steampatch-lock", StringComparison.OrdinalIgnoreCase) || p.Contains(':')))
                 throw new InvalidDataException("Unsafe manifest path.");
-            for (string p = full; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+            if (OperatingSystem.IsWindows())
             {
-                if ((File.Exists(p) || Directory.Exists(p)) &&
-                    (File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("Reparse point in manifest path.");
+                foreach (var part in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                {
+                    var stem = part.Split('.')[0].ToUpperInvariant();
+                    if (part.Length == 0 || part.EndsWith(' ') || part.EndsWith('.') ||
+                        stem is "CON" or "PRN" or "AUX" or "NUL" ||
+                        (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && char.IsDigit(stem[3])))
+                        throw new InvalidDataException("Ambiguous Windows path.");
+                }
             }
+            GuardMetadata(full);
         }
         internal static bool Matches(FileStream f, Block b, long offset)
         {
@@ -64,6 +127,7 @@ namespace DepotDownloader
         internal static List<int> Prepare(FileStream f, long targetLength, Block[] targets,
             Block[] old, CancellationToken token)
         {
+            RequireSingleLink(f);
             if (targetLength < 0) throw new InvalidDataException("Invalid file length");
             long end = 0;
             foreach (var b in targets)

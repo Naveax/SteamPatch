@@ -759,6 +759,7 @@ namespace DepotDownloader
             DepotManifest oldManifest = null;
             DepotManifest newManifest = null;
             var configDir = Path.Combine(depot.InstallDir, CONFIG_DIR);
+            if (Config.LowSpace) LowSpacePatch.GuardMetadata(Path.Combine(configDir, "depot.config"));
             if (!Config.LowSpace && Directory.EnumerateFiles(configDir, "pending-*.json").Any())
                 throw new ContentDownloaderException("Resume the pending low-space transaction before changing modes.");
 
@@ -1418,7 +1419,9 @@ namespace DepotDownloader
                     if (fileStreamData.fileStream == null)
                     {
                         var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
+                        if (Config.LowSpace) LowSpacePatch.GuardPath(depot.InstallDir, file.FileName);
                         fileStreamData.fileStream = File.Open(fileFinalPath, FileMode.Open);
+                        if (Config.LowSpace) LowSpacePatch.RequireSingleLink(fileStreamData.fileStream);
                     }
 
                     fileStreamData.fileStream.Seek((long)chunk.Offset, SeekOrigin.Begin);

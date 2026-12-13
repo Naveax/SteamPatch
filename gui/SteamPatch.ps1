@@ -29,7 +29,10 @@ Label 'Installed Steam applications (read-only inventory)' 20 18 730
 $picker=New-Object Windows.Forms.ComboBox
 $picker.Location=New-Object Drawing.Point(20,45); $picker.Size=New-Object Drawing.Size(730,30)
 $picker.DropDownStyle='DropDownList'
-foreach($g in $games){[void]$picker.Items.Add(('{0} [{1}]' -f $g.Name,$g.AppId))}
+foreach($g in $games){
+    $hint=if($g.UpdateHint){' [update indicated]'}else{''}
+    [void]$picker.Items.Add(('{0} [{1}]{2}' -f $g.Name,$g.AppId,$hint))
+}
 $form.Controls.Add($picker)
 Label 'App ID' 20 90 100
 $app=New-Object Windows.Forms.TextBox
