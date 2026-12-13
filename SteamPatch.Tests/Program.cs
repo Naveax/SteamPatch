@@ -1014,6 +1014,38 @@ try
     Check(missingReceipt,"missing completion denied");passed++;
     Console.WriteLine("CURRENT_UPDATE_RECEIPT_PASS 12 cases");
 
+    var witnessRoot=Path.Combine(root,"handoff-witness-tests");Directory.CreateDirectory(witnessRoot);
+    foreach(var mode in new[]{"before-replace","normal","intent-removed","wrong-app","wrong-digest","changed-acf","changed-backup","changed-intent","pending","same-bytes"})
+    {
+        var wmeta=Path.Combine(witnessRoot,mode);Directory.CreateDirectory(wmeta);
+        var wacf=Path.Combine(wmeta,"appmanifest_7.acf");
+        var wtemp=wacf+".tmp";var wint=Path.Combine(wmeta,"current-update.json");var wpath=Path.Combine(wmeta,"handoff-witness.json");
+        byte[] wold=Bytes(256),wnew=mode=="same-bytes"?wold:Bytes(257);
+        string whash=Convert.ToHexString(SHA256.HashData(wold));
+        var wbackup=wacf+"."+whash+".bak";
+        File.WriteAllBytes(wacf,wold);File.WriteAllBytes(wtemp,wnew);
+        CurrentUpdateReceipt.Begin(wmeta,pinned,whash);
+        if(mode=="before-replace")HandoffWitness.Prepare(wmeta,7,wacf,wtemp);
+        else await HandoffCommit.ReplaceAsync(wacf,wtemp,wbackup,wold,null,()=>HandoffWitness.Prepare(wmeta,7,wacf,wtemp));
+        if(mode=="intent-removed")File.Delete(wint);
+        if(mode=="changed-acf")File.WriteAllBytes(wacf,Bytes(258));
+        if(mode=="changed-backup")File.WriteAllBytes(wbackup,Bytes(258));
+        if(mode=="changed-intent")File.WriteAllText(wint,"{}");
+        if(mode=="pending")File.WriteAllText(Path.Combine(wmeta,"pending-8.json"),"{}");
+        var acfBefore=File.ReadAllBytes(wacf);var witnessBefore=File.ReadAllBytes(wpath);
+        var intentBefore=File.Exists(wint)?File.ReadAllBytes(wint):null;
+        bool shouldPass=mode=="normal"||mode=="intent-removed"||mode=="same-bytes";
+        bool rejected=false;
+        try{HandoffWitness.RecoverCommitted(wmeta,mode=="wrong-app"?8u:7u,mode=="wrong-digest"?new string('0',64):whash);}
+        catch(Exception e) when(e is IOException||e is InvalidDataException){rejected=true;}
+        Check(rejected!=shouldPass,"witness outcome "+mode);
+        Check(File.ReadAllBytes(wacf).SequenceEqual(acfBefore),"cleanup never rewrites ACF "+mode);
+        if(shouldPass)Check(!File.Exists(wpath)&&!File.Exists(wint)&&File.ReadAllBytes(wbackup).SequenceEqual(wold),"witness cleanup "+mode);
+        else Check(File.ReadAllBytes(wpath).SequenceEqual(witnessBefore)&&((intentBefore==null&&!File.Exists(wint))||(intentBefore!=null&&File.ReadAllBytes(wint).SequenceEqual(intentBefore))),"failed recovery preserves records "+mode);
+        passed++;
+    }
+    Console.WriteLine("HANDOFF_WITNESS_RECOVERY_PASS 10 cases");
+
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

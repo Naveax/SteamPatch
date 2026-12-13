@@ -29,7 +29,7 @@ namespace DepotDownloader
         }
         // Caller owns the workspace lock. This checks the final boundary but cannot
         // make an unrelated process obey that lock or make Valve metadata atomic.
-        internal static async Task ReplaceAsync(string acf, string temp, string backup, byte[] original, Func<Task> recheck)
+        internal static async Task ReplaceAsync(string acf, string temp, string backup, byte[] original, Func<Task> recheck, Action beforeReplace = null)
         {
             var expectedTemp = SHA256.HashData(ReadProtected(temp));
             if (recheck != null) await recheck().ConfigureAwait(false);
@@ -40,6 +40,7 @@ namespace DepotDownloader
                 throw new InvalidDataException("Prepared ACF changed during verification.");
             LowSpacePatch.GuardMetadata(backup);
             if (File.Exists(backup) || Directory.Exists(backup)) throw new IOException("Backup already exists; inspect before retry.");
+            beforeReplace?.Invoke();
             File.Replace(temp, acf, backup);
         }
     }

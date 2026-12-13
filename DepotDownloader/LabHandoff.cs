@@ -29,6 +29,7 @@ namespace DepotDownloader
             using var patchLock = File.Open(Path.Combine(root, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             LowSpacePatch.RequireSingleLink(patchLock);
             CurrentUpdateReceipt.RequireAbsent(meta);
+            if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
             return FinalizeLockedAsync(root, app, build, expected, null, null).GetAwaiter().GetResult();
         }
 
@@ -140,7 +141,8 @@ namespace DepotDownloader
             {
                 state.SaveToFile(temp, false);
                 using (var stream = File.Open(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) stream.Flush(true);
-                await HandoffCommit.ReplaceAsync(acf, temp, backup, original, recheck).ConfigureAwait(false);
+                await HandoffCommit.ReplaceAsync(acf, temp, backup, original, recheck,
+                    ContentDownloader.Config.UpdateCurrentLab ? () => HandoffWitness.Prepare(meta, app, acf, temp) : null).ConfigureAwait(false);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
             Console.WriteLine(fresh == null ? "LAB_HANDOFF_PASS app={0} build={1} depots={2} bytes={3}" : "CURRENT_LAB_HANDOFF_PASS app={0} build={1} depots={2} bytes={3}", app, build, requested.Count, total);

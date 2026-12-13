@@ -81,6 +81,14 @@ function Invoke-Rehearsal([uint32]$id,[string]$existing) {
     $receipt=Get-Content -LiteralPath (Join-Path $lab '.DepotDownloader\copy-receipt.json') -Raw | ConvertFrom-Json
     if($receipt.AppId -eq 0 -or $receipt.AcfSHA256 -notmatch '^[0-9A-Fa-f]{64}$' -or @($receipt.Depots).Count -eq 0){throw 'Gecersiz kopya kaydi.'}
     $acf=Join-Path $lab ('.DepotDownloader\appmanifest_'+$receipt.AppId+'.acf')
+    $witness=Join-Path $lab '.DepotDownloader\handoff-witness.json'
+    $backup=$acf+'.'+$receipt.AcfSHA256.ToUpperInvariant()+'.bak'
+    if((Test-Path -LiteralPath $witness) -and (Test-Path -LiteralPath $backup)){
+        & $engine --lab-recover-handoff $lab $receipt.AppId $receipt.AcfSHA256
+        if($LASTEXITCODE -ne 0){throw 'Teslim kaydi kurtarilamadi; kopya korundu.'}
+        Write-Host 'HANDOFF_CLEANUP_RECOVERED: Veri yeniden dogrulanmadi; sadece tamamlanmis teslim kaydi temizlendi.'
+        return
+    }
     if((Get-FileHash -LiteralPath $acf -Algorithm SHA256).Hash -ne $receipt.AcfSHA256){throw 'Kopya ACF degismis; tamamlanmis veya incelenmesi gereken islem.'}
     Write-Host "IZOLE KOPYA: $lab"
     Write-Host 'Steam QR kodunu kendi telefonunuzla onaylayin. Canli oyun klasorune yazilmaz.'

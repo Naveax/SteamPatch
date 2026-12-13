@@ -1,4 +1,4 @@
-# SteamPatch V0.16 (experimental lab edition)
+# SteamPatch V0.17 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -154,6 +154,12 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual integrated public CDN regression passed with a deliberately seeded incompatible intent, alternate-mode denial without payload/ACF mutation, matching persisted intent resume, original ACF backup, receipt cleanup and zero-download final verification. The seeded intent is a controlled restart fixture, not a real network disconnect. If the server advances to a different build during recovery, the current implementation preserves the intent and fails closed; automatic historical recovery is not implemented. A crash after ACF replacement but before intent deletion requires inspection.
 - V0.15 exact hosted Windows and Linux CI passed; Linux job 151159070213 recorded KERNEL_ENOSPC_OBSERVED and REAL_ENOSPC_RECOVERY_PASS remainingBefore=2322432 bytes=8388608 on a disposable ext4 image. Windows physical disk-full and actual commercial-game QR acceptance remain open.
 - No live game writes or real Steam manifest replacement. Account-holder QR approval remains necessary; existing small-game rehearsal copy is available.
+
+## V0.17 copied-ACF commit witness
+- A flushed handoff-witness.json binds exact original ACF bytes, prepared ACF bytes, app ID and current-update intent hash before replacement. Post-replacement cleanup checks the installed copied ACF and the original backup, rejects pending depot/stash records and removes only matching transaction records. The separate --lab-recover-handoff command and Resume launcher support the already-committed cleanup case, including interruption between intent and witness removal.
+- Windows local offline suite 2004 PASS: ten new boundary fixtures cover pre-replacement rejection, matching completion, intent already removed, wrong app/digest, altered ACF/backup/intent, pending depot and identical-byte replacement. These are controlled boundary fixtures, not a power-loss test or proof of a new payload verification.
+- Actual integrated public CDN update regression passed with binding denial, matching intent resume, ACF handoff and zero-download verification. V0.16 exact Windows and Linux CI succeeded.
+- Existing cooperative-lock, filesystem race, historical build recovery and live Steam client acceptance limitations remain. No live game writes, no authenticated commercial-game acceptance and no actual network interruption test performed this round.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

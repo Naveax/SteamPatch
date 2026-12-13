@@ -465,7 +465,12 @@ namespace DepotDownloader
             }
 
             Directory.CreateDirectory(Path.Combine(configPath, CONFIG_DIR));
-            if (!Config.UpdateCurrentLab) CurrentUpdateReceipt.RequireAbsent(Path.Combine(configPath, CONFIG_DIR));
+            if (!Config.UpdateCurrentLab)
+            {
+                var meta = Path.Combine(configPath, CONFIG_DIR);
+                CurrentUpdateReceipt.RequireAbsent(meta);
+                if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
+            }
             DepotConfigStore.LoadFromFile(Path.Combine(configPath, CONFIG_DIR, "depot.config"));
 
             await steam3?.RequestAppInfo(appId);
@@ -898,7 +903,7 @@ namespace DepotDownloader
                         binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds()));
                         CurrentUpdateReceipt.RequirePresent(meta, binding, Config.CurrentHandoffDigest);
                     });
-                CurrentUpdateReceipt.Complete(meta, binding, Config.CurrentHandoffDigest);
+                HandoffWitness.RecoverCommitted(meta, binding.App, Config.CurrentHandoffDigest);
                 Console.WriteLine("CURRENT_LAB_UPDATE_PASS");
             }
 

@@ -27,6 +27,25 @@ namespace DepotDownloader
                 try { return LabCopy.Prepare(copyApp, args[2]); }
                 catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
             }
+            if (args.Length > 0 && args[0] == "--lab-recover-handoff")
+            {
+                if (args.Length != 4 || !uint.TryParse(args[2], out var recoverApp) || recoverApp == 0) return 1;
+                try
+                {
+                    var root = Path.GetFullPath(args[1]);
+                    if (!File.Exists(Path.Combine(root, ".steampatch-lab")) || root.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(p => p.Equals("steamapps", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Marked isolated lab required.");
+                    LowSpacePatch.GuardPath(root, "probe");
+                    var lockPath = Path.Combine(root, ".steampatch-lock");
+                    LowSpacePatch.GuardMetadata(lockPath);
+                    using var held = File.Open(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    LowSpacePatch.RequireSingleLink(held);
+                    HandoffWitness.RecoverCommitted(Path.Combine(root, ".DepotDownloader"), recoverApp, args[3]);
+                    Console.WriteLine("HANDOFF_CLEANUP_RECOVERY_PASS");
+                    return 0;
+                }
+                catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--lab-finalize")
             {
                 if (args.Length != 5 || !uint.TryParse(args[2], out var app) || !ulong.TryParse(args[3], out var build)) return 1;
@@ -223,7 +242,12 @@ namespace DepotDownloader
                 LowSpacePatch.RequireSingleLink(patchLock);
                 if (!ContentDownloader.Config.UpdateCurrentLab)
                 {
-                    try { CurrentUpdateReceipt.RequireAbsent(Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader")); }
+                    try
+                    {
+                        var meta = Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader");
+                        CurrentUpdateReceipt.RequireAbsent(meta);
+                        if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
+                    }
                     catch (Exception e) when (e is IOException || e is InvalidDataException) { Console.Error.WriteLine(e.Message); return 1; }
                 }
             }
