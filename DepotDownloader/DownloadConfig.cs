@@ -29,6 +29,8 @@ namespace DepotDownloader
         public uint SteamSource { get; set; }
 
         public int MaxDownloads { get; set; }
+        public int MemoryBudgetMiB { get; set; }
+        public TransferBudget.Plan TransferPlan { get; set; }
 
         public bool RememberPassword { get; set; }
 

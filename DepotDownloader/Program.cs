@@ -214,6 +214,18 @@ namespace DepotDownloader
             }
 
             ContentDownloader.Config.MaxDownloads = GetParameter(args, "-max-downloads", 8);
+            if (ContentDownloader.Config.LowSpace)
+            {
+                var budgetText = GetParameter<string>(args, "-memory-budget-mib");
+                int budget = TransferBudget.AutoMiB(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+                if ((HasParameter(args, "-memory-budget-mib") && (budgetText == null || !int.TryParse(budgetText, out budget) || budget < 64 || budget > 1024)) ||
+                    ContentDownloader.Config.MaxDownloads < 1 || ContentDownloader.Config.MaxDownloads > 64)
+                {
+                    Console.Error.WriteLine("Low-space requires memory budget 64-1024 MiB and max-downloads 1-64.");
+                    return 1;
+                }
+                ContentDownloader.Config.MemoryBudgetMiB = budget;
+            }
             ContentDownloader.Config.LoginID = HasParameter(args, "-loginid") ? GetParameter<uint>(args, "-loginid") : null;
 
             #endregion
@@ -605,6 +617,7 @@ namespace DepotDownloader
             Console.WriteLine("  -validate                - include checksum verification of files already downloaded");
             Console.WriteLine("  -low-space               - EXPERIMENTAL: patch existing files directly; requires isolated -dir");
             Console.WriteLine("  -plan-only               - resolve target and scan local bytes without changing game files");
+            Console.WriteLine("  -memory-budget-mib <#>   - estimated transfer working budget, 64-1024 MiB (auto: 64-256)");
             Console.WriteLine("  -plan-installed          - scan installed Steam app read-only; -dir is isolated metadata workspace");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");
             Console.WriteLine("  -cellid <#>              - the overridden CellID of the content server to download from.");

@@ -643,6 +643,37 @@ try
         durableCache.Complete();passed++;
     }
     Console.WriteLine("SINGLE_DURABLE_DIFFERENTIAL_PASS 160 cases");
+    const int mib=TransferBudget.MiB;
+    Check(TransferBudget.AutoMiB(256L*mib)==64,"auto minimum");passed++;
+    Check(TransferBudget.AutoMiB(1024L*mib)==128,"auto middle");passed++;
+    Check(TransferBudget.AutoMiB(32768L*mib)==256,"auto maximum");passed++;
+    var smallBudget=TransferBudget.Calculate(64,8,[new(mib,mib)]);
+    Check(smallBudget.Workers==6&&smallBudget.EstimatedActiveBytes==64L*mib,"64 MiB budget exact");passed++;
+    var largeBudget=TransferBudget.Calculate(256,8,[new(16*mib,32*mib)]);
+    Check(largeBudget.Workers==2&&largeBudget.EstimatedActiveBytes==216L*mib,"large chunks reduce concurrency");passed++;
+    foreach(var badChunk in new TransferBudget.ChunkSize[]{new(0,1),new(1,0),new(16*mib+1,1),new(1,32*mib+1),new(-1,1),new(1,-1)})
+    {
+        bool denied=false;try{TransferBudget.WorkerBytes(badChunk);}catch(InvalidDataException){denied=true;}
+        Check(denied,"bad transfer chunk");passed++;
+    }
+    bool tooSmall=false;
+    try{TransferBudget.Calculate(64,8,[new(16*mib,32*mib)]);}catch(InvalidDataException){tooSmall=true;}
+    Check(tooSmall,"cannot fit even one worker");passed++;
+    for(int round=0;round<200;round++)
+    {
+        int budget=rng.Next(64,1025), requested=rng.Next(1,65);
+        var chunks=Enumerable.Range(0,rng.Next(1,12)).Select(_=>new TransferBudget.ChunkSize(rng.Next(1,16*mib+1),rng.Next(1,32*mib+1))).ToArray();
+        long worker=chunks.Max(TransferBudget.WorkerBytes);
+        try
+        {
+            var plan=TransferBudget.Calculate(budget,requested,chunks);
+            Check(plan.Workers>=1&&plan.Workers<=Math.Min(8,requested)&&plan.EstimatedActiveBytes<=(long)budget*mib,"budget invariant");
+            Check(plan.Workers==Math.Min(Math.Min(8,requested),((long)budget*mib-16L*mib)/worker),"optimal bounded concurrency");
+        }
+        catch(InvalidDataException){Check(worker>(long)(budget-16)*mib,"only impossible worker rejected");}
+        passed++;
+    }
+    Console.WriteLine("TRANSFER_BUDGET_PASS 212 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

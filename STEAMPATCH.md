@@ -1,4 +1,4 @@
-# SteamPatch V0.7 (experimental lab edition)
+# SteamPatch V0.8 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -85,6 +85,13 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Physical single-file 256 MiB reversal (64 x 4 MiB blocks), same test harness: volatile 1.301 s patch / 1.709 s with verification; durable 1.979 s / 2.535 s, 4 MiB peak disk cache, zero missing blocks in both. Local synthetic benchmark, not actual network throughput.
 - Actual public CDN regression and GUI construction passed; application NuGet scan reported no known vulnerable package. V0.6 exact Windows/Linux CI passed.
 - This still is forward recovery with verified CDN fallback, not complete rollback or physical power-loss proof. Live Steam writing remains disabled; the graph optimization remains bounded, and serial local preparation performance on large mixed workloads is unmeasured.
+
+## V0.8 transfer resource planning
+- Low-space mode computes bounded CDN worker concurrency from the largest selected expanded/compressed chunk, a rounded allocation allowance, and an estimated active transfer budget. Default auto budget uses one-eighth of the GC-reported available memory, clamped to 64-256 MiB. Explicit -memory-budget-mib accepts 64-1024 MiB; maximum actual concurrency remains 8. Unsupported chunk sizes or budgets that cannot fit one worker are rejected before game payload mutation.
+- STEAMPATCH_BUDGET reports budget, requested workers, selected workers, estimated per-worker and active-transfer bytes. This is a planning estimate, not a measured or hard process RSS cap; graph, metadata, runtime and library overhead are not globally bounded.
+- Low-space CDN chunk retry loop now stops after eight attempts rather than retrying indefinitely; exact network failure injection is still pending. The shared 8 MiB persistent disk cache and serialized local preparation from V0.7 are unchanged.
+- Windows offline regression suite: 1688 cases, including 212 new resource budget tests (200 randomized invariants). Real public CDN acceptance with 64 MiB budget requested eight workers and selected six, estimated active transfer bytes 67,108,864; default 256 MiB selected eight workers with estimated active transfer bytes 83,886,080. Install, repair, zero-download validation and lab ACF handoff passed.
+- V0.7 exact Windows/Linux CI passed. No 100-300 GiB dense fixture or actual process memory bound was established in this slice. Live Steam write mode remains disabled.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

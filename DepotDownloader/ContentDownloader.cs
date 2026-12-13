@@ -737,6 +737,10 @@ namespace DepotDownloader
                 var all = depotsToDownload.SelectMany(d => d.filteredFiles).ToArray();
                 var scanRoot = Config.PlanOnly && Config.PlanSourceDirectory != null ? Config.PlanSourceDirectory : root;
                 PatchPlanning.ValidatePaths(scanRoot, all);
+                Config.TransferPlan = TransferBudget.Calculate(Config.MemoryBudgetMiB, Config.MaxDownloads,
+                    all.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)).SelectMany(f => f.Chunks)
+                        .Select(c => new TransferBudget.ChunkSize(c.UncompressedLength, c.CompressedLength)));
+                Console.WriteLine("STEAMPATCH_BUDGET " + System.Text.Json.JsonSerializer.Serialize(Config.TransferPlan));
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token);
                 long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(scanRoot))).AvailableFreeSpace;
                 const long reserve = 64L * 1024 * 1024;
@@ -1090,7 +1094,7 @@ namespace DepotDownloader
             }
             var parallelOptions = new ParallelOptions
             {
-                MaxDegreeOfParallelism = Config.LowSpace ? Math.Clamp(Config.MaxDownloads, 1, 8) : Config.MaxDownloads,
+                MaxDegreeOfParallelism = Config.LowSpace ? Config.TransferPlan.Workers : Config.MaxDownloads,
                 CancellationToken = cts.Token
             };
 
@@ -1415,8 +1419,11 @@ namespace DepotDownloader
 
             var chunkID = Convert.ToHexString(chunk.ChunkID).ToLowerInvariant();
 
+            if (Config.LowSpace && TransferBudget.WorkerBytes(new(chunk.UncompressedLength, chunk.CompressedLength)) > Config.TransferPlan.EstimatedWorkerBytes)
+                throw new ContentDownloaderException("Chunk exceeds preflight transfer budget.");
             var written = 0;
             var chunkBuffer = ArrayPool<byte>.Shared.Rent((int)chunk.UncompressedLength);
+            int attempts = 0;
 
             try
             {
@@ -1424,6 +1431,8 @@ namespace DepotDownloader
                 {
                     cts.Token.ThrowIfCancellationRequested();
 
+                    if (Config.LowSpace && ++attempts > 8)
+                        throw new ContentDownloaderException("Chunk retry budget exhausted; rerun to resume the pending transaction.");
                     Server connection = null;
 
                     try

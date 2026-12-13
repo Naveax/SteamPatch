@@ -19,7 +19,7 @@ try {
     New-Item -ItemType Directory -Path $lab | Out-Null
     New-Item -ItemType File -Path (Join-Path $lab '.steampatch-lab') | Out-Null
     Set-Location $lab
-    $args1 = @('-app','1007','-depot','1004','-manifest','7604377918839582995','-dir',$lab,'-low-space','-max-downloads','4')
+    $args1 = @('-app','1007','-depot','1004','-manifest','7604377918839582995','-dir',$lab,'-low-space','-max-downloads','8','-memory-budget-mib','64')
     $planArgs = @('-app','1007','-depot','1004','-manifest','7604377918839582995','-dir',$lab,'-plan-only')
     function Read-Plan {
         $output = Invoke-Engine $planArgs
@@ -33,7 +33,12 @@ try {
         $plan.DownloadUpperBytes -ne 67863136 -or $plan.CompressedUpperBytes -ne 24251776 -or $plan.GrowthBytes -ne 67863136) { throw 'Empty plan mismatch' }
     if (Test-Path (Join-Path $lab 'steamclient.dll')) { throw 'Plan created payload' }
     if (Test-Path (Join-Path $lab '.DepotDownloader/depot.config')) { throw 'Plan changed installed config' }
-    $null = Invoke-Engine $args1
+    $output = Invoke-Engine $args1
+    $budgetLine = @($output -split '\r?\n' | Where-Object { $_ -like 'STEAMPATCH_BUDGET *' })
+    if ($budgetLine.Count -ne 1) { throw 'Expected transfer budget record' }
+    $budget = $budgetLine[0].Substring(18) | ConvertFrom-Json
+    if ($budget.BudgetMiB -ne 64 -or $budget.RequestedWorkers -ne 8 -or $budget.Workers -ne 6 -or $budget.EstimatedActiveBytes -gt 64MB) { throw 'Unexpected low memory budget plan' }
+    Write-Output 'CDN_TRANSFER_BUDGET_PASS'
     $configHash = (Get-FileHash (Join-Path $lab '.DepotDownloader/depot.config') -Algorithm SHA256).Hash
     $plan = Read-Plan
     if ($plan.DownloadUpperBytes -ne 0 -or $plan.GrowthBytes -ne 0 -or $plan.SamePositionBytes -ne 67863136) { throw 'No-op plan mismatch' }
