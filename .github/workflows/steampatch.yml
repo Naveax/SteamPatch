@@ -30,6 +30,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: bash tests/Invoke-DiskFullAcceptance.sh
+      - name: Windows reversible delivery rehearsal
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/Invoke-LiveDeliveryRehearsal.ps1 -Action SelfTest
       - name: Windows GUI construction smoke test
         if: runner.os == 'Windows'
         shell: powershell
