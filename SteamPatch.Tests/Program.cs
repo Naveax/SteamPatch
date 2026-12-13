@@ -24,7 +24,7 @@ if (args.Length == 2 && args[0] == "--large-sparse")
     Console.WriteLine($"SPARSE_PASS length={length} changed={block} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
 }
-if(args.Length==2 && args[0]=="--cross-benchmark")
+if(args.Length==2 && (args[0]=="--cross-benchmark" || args[0]=="--cross-benchmark-durable"))
 {
     const int blockSize=4*1024*1024, count=64;
     var dir=args[1];
@@ -52,7 +52,8 @@ if(args.Length==2 && args[0]=="--cross-benchmark")
         foreach(var b in targets[f].Blocks)if(!LowSpacePatch.Matches(stream,b,b.Offset))baselineMissing+=b.Length;
     }
     var watch=System.Diagnostics.Stopwatch.StartNew();
-    var result=GlobalPatch.Apply(dir,targets,sourceBlocks.SelectMany((arr,i)=>arr.Select(b=>new CrossFileIndex.Source(files[i],b))),default);
+    var diskCache=args[0]=="--cross-benchmark-durable"?new DurableStash(dir,[new(7,8,9,6)],8*1024*1024):null;
+    var result=GlobalPatch.Apply(dir,targets,sourceBlocks.SelectMany((arr,i)=>arr.Select(b=>new CrossFileIndex.Source(files[i],b))),default,durable:diskCache);
     double moveSeconds=watch.Elapsed.TotalSeconds;
     long missing=0;
     foreach(var t in targets)
@@ -61,7 +62,8 @@ if(args.Length==2 && args[0]=="--cross-benchmark")
         foreach(int i in LowSpacePatch.Prepare(stream,t.Length,t.Blocks,[],default))missing+=t.Blocks[i].Length;
     }
     if(baselineMissing!=2*size || missing!=0 || result.MovedBytes!=2*size || result.PeakStash>8*1024*1024)throw new Exception("Benchmark mismatch");
-    Console.WriteLine($"CROSS_BENCH_PASS baselineNetworkBytes={baselineMissing} globalNetworkBytes={missing} movedBytes={result.MovedBytes} cycles={result.Cycles} peakStash={result.PeakStash} moveSeconds={moveSeconds:F3} verifiedSeconds={watch.Elapsed.TotalSeconds:F3} peakWorkingSet={System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64}");
+    if(diskCache!=null){if(result.PeakDurableBytes!=blockSize||diskCache.Bytes!=0)throw new Exception("Disk benchmark stash mismatch");diskCache.Complete();}
+    Console.WriteLine($"CROSS_BENCH_PASS baselineNetworkBytes={baselineMissing} globalNetworkBytes={missing} movedBytes={result.MovedBytes} cycles={result.Cycles} peakStash={result.PeakStash} peakDurable={result.PeakDurableBytes} moveSeconds={moveSeconds:F3} verifiedSeconds={watch.Elapsed.TotalSeconds:F3} peakWorkingSet={System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64}");
     return;
 }
 if (args.Length == 2 && args[0] == "--physical-50g")
@@ -115,6 +117,20 @@ if (args.Length == 2 && args[0] == "--physical-10g")
     if(LowSpacePatch.Prepare(f,(long)size*count,target,[],default).Count!=0)throw new Exception("dense full revalidation");
     Console.WriteLine($"DENSE_PASS bytes={f.Length} changed={size} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
+}
+if(args.Length==2 && args[0]=="--global-disk-crash-worker")
+{
+    var dir=args[1];var a=new byte[4096];var b=new byte[4096];
+    new Random(345).NextBytes(a);new Random(346).NextBytes(b);
+    var aa=new LowSpacePatch.Block(0,a.Length,SHA1.HashData(a));var bb=new LowSpacePatch.Block(0,b.Length,SHA1.HashData(b));
+    var receipt=new PatchReceipt(7,8,9,6);
+    PatchJournal.Begin(dir,receipt);
+    var disk=new DurableStash(dir,[receipt],8192);
+    GlobalPatch.Apply(dir,[new("a.bin",4096,[bb]),new("b.bin",4096,[aa])],
+        [new("a.bin",aa),new("b.bin",bb)],default,8192,count=>{
+            if(count==1){Console.WriteLine("DISK_STASH_CRASH_READY");Console.Out.Flush();Thread.Sleep(Timeout.Infinite);}
+        },disk);
+    throw new Exception("Expected process kill");
 }
 if(args.Length==2 && args[0]=="--global-crash-worker")
 {
@@ -488,6 +504,50 @@ try
     var skipped=GlobalPatch.Apply(globalRoot,[new("a.bin",huge.Length,huge)],[],default);
     Check(skipped.Skipped&&File.ReadAllBytes(Path.Combine(globalRoot,"a.bin")).SequenceEqual(ga),"global cap pre-mutation fallback");passed++;
     Console.WriteLine("GLOBAL_GRAPH_LIMIT_PASS");
+    var diskLab=Path.Combine(root,"disk-stash-crash");Directory.CreateDirectory(diskLab);
+    var da=new byte[4096];var db=new byte[4096];new Random(345).NextBytes(da);new Random(346).NextBytes(db);
+    File.WriteAllBytes(Path.Combine(diskLab,"a.bin"),da);File.WriteAllBytes(Path.Combine(diskLab,"b.bin"),db);
+    var diskStart=new System.Diagnostics.ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true};
+    foreach(var arg in new[]{typeof(Program).Assembly.Location,"--global-disk-crash-worker",diskLab})diskStart.ArgumentList.Add(arg);
+    using(var child=System.Diagnostics.Process.Start(diskStart))
+    {
+        try
+        {
+            var ready=child.StandardOutput.ReadLineAsync();
+            Check(ready.Wait(TimeSpan.FromSeconds(15))&&ready.Result=="DISK_STASH_CRASH_READY","disk stash child ready");
+            child.Kill(true);Check(child.WaitForExit(15000),"disk stash child stopped");
+        }
+        finally{if(!child.HasExited){child.Kill(true);child.WaitForExit();}}
+    }
+    var dr=new PatchReceipt(7,8,9,6);
+    Check(PatchJournal.Read(diskLab,7,8,9)==dr,"disk receipt retained");
+    var resumed=new DurableStash(diskLab,[dr],8192);
+    Check(resumed.Bytes==4096,"one cycle block persisted");
+    bool wrongBinding=false;
+    try{new DurableStash(diskLab,[dr with {Target=10}],8192);}catch(InvalidDataException){wrongBinding=true;}
+    Check(wrongBinding,"different target rejected");passed++;
+    var dt=new[]{new GlobalPatch.Target("a.bin",4096,Manifest([db])),new GlobalPatch.Target("b.bin",4096,Manifest([da]))};
+    var ds=new[]{new CrossFileIndex.Source("a.bin",Manifest([da])[0]),new CrossFileIndex.Source("b.bin",Manifest([db])[0])};
+    GlobalPatch.Apply(diskLab,dt,ds,default,8192,durable:resumed);
+    foreach(var t in dt)
+    {
+        using var f=File.Open(Path.Combine(diskLab,t.Name),FileMode.Open,FileAccess.ReadWrite);
+        Check(LowSpacePatch.Prepare(f,t.Length,t.Blocks,[],default).Count==0,"durable cycle needs zero network");
+    }
+    Check(File.ReadAllBytes(Path.Combine(diskLab,"a.bin")).SequenceEqual(db)&&File.ReadAllBytes(Path.Combine(diskLab,"b.bin")).SequenceEqual(da),"durable cycle final bytes");
+    resumed.Complete();PatchJournal.Complete(diskLab,7,8,9);
+    Check(!Directory.EnumerateDirectories(diskLab,"global-stash-*").Any(),"durable stash cleaned");passed++;
+    Console.WriteLine("DISK_STASH_PROCESS_KILL_ZERO_NETWORK_PASS");
+    var corruptLab=Path.Combine(root,"disk-stash-corrupt");Directory.CreateDirectory(corruptLab);
+    var cache=new DurableStash(corruptLab,[dr],4096);var stashBlock=Manifest([da])[0];
+    Check(cache.TrySave(stashBlock,da)&&cache.Bytes==4096,"stash saved");passed++;
+    Check(!cache.TrySave(Manifest([db])[0],db)&&cache.Bytes==4096,"stash capacity");passed++;
+    var entry=Directory.EnumerateFiles(Directory.EnumerateDirectories(corruptLab).Single()).Single();
+    File.WriteAllBytes(entry,db);
+    bool corruptDenied=false;
+    try{new DurableStash(corruptLab,[dr],4096);}catch(InvalidDataException){corruptDenied=true;}
+    Check(corruptDenied&&File.Exists(entry),"corrupt stash preserved");passed++;
+    Console.WriteLine("DISK_STASH_BUDGET_CORRUPTION_PASS");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

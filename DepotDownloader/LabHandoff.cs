@@ -26,7 +26,8 @@ namespace DepotDownloader
             LowSpacePatch.GuardMetadata(Path.Combine(root, ".steampatch-lock"));
             using var patchLock = File.Open(Path.Combine(root, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             LowSpacePatch.RequireSingleLink(patchLock);
-            if (Directory.EnumerateFiles(meta, "pending-*.json").Any())
+            if (Directory.EnumerateFiles(meta, "pending-*.json").Any() ||
+                Directory.EnumerateFileSystemEntries(meta, "global-stash-*").Any())
                 throw new InvalidDataException("Pending transaction; complete recovery first.");
             var acf = Path.Combine(meta, $"appmanifest_{app}.acf");
             LowSpacePatch.GuardMetadata(acf);

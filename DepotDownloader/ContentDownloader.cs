@@ -728,6 +728,7 @@ namespace DepotDownloader
                 cts.Token.ThrowIfCancellationRequested();
             }
 
+            DurableStash durableStash = null;
             if (Config.LowSpace)
             {
                 var root = Config.InstallDirectory;
@@ -762,6 +763,8 @@ namespace DepotDownloader
                     return;
                 }
                 if (!fits) throw new ContentDownloaderException("Insufficient aggregate free space for all depots.");
+                durableStash = new DurableStash(Path.Combine(root, CONFIG_DIR),
+                    depotsToDownload.Select(d => new PatchReceipt(d.depotDownloadInfo.AppId, d.depotDownloadInfo.DepotId, d.depotDownloadInfo.ManifestId, d.previousId)), 8 * 1024 * 1024);
                 foreach (var d in depotsToDownload)
                     foreach (var f in d.filteredFiles.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)))
                     {
@@ -789,7 +792,7 @@ namespace DepotDownloader
                     .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
                     .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
                         new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
-                var global = GlobalPatch.Apply(root, targets, sources, cts.Token);
+                var global = GlobalPatch.Apply(root, targets, sources, cts.Token, durable: durableStash);
                 Console.WriteLine("STEAMPATCH_GLOBAL " + System.Text.Json.JsonSerializer.Serialize(global));
             }
 
@@ -812,6 +815,7 @@ namespace DepotDownloader
             {
                 await DownloadSteam3AsyncDepotFiles(cts, downloadCounter, depotFileData, allFileNamesAllDepots);
             }
+            durableStash?.Complete();
 
             Ansi.Progress(Ansi.ProgressState.Hidden);
 
@@ -829,7 +833,8 @@ namespace DepotDownloader
             DepotManifest newManifest = null;
             var configDir = Path.Combine(depot.InstallDir, CONFIG_DIR);
             if (Config.LowSpace) LowSpacePatch.GuardMetadata(Path.Combine(configDir, "depot.config"));
-            if (!Config.LowSpace && Directory.EnumerateFiles(configDir, "pending-*.json").Any())
+            if (!Config.LowSpace && (Directory.EnumerateFiles(configDir, "pending-*.json").Any() ||
+                Directory.EnumerateFileSystemEntries(configDir, "global-stash-*").Any()))
                 throw new ContentDownloaderException("Resume the pending low-space transaction before changing modes.");
 
             var lastManifestId = INVALID_MANIFEST_ID;

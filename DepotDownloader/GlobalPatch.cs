@@ -13,7 +13,7 @@ namespace DepotDownloader
     internal static class GlobalPatch
     {
         internal record Target(string Name, long Length, LowSpacePatch.Block[] Blocks);
-        internal record Result(long MovedBytes, int Moves, int Cycles, int Deferred, int PeakStash, bool Skipped);
+        internal record Result(long MovedBytes, int Moves, int Cycles, int Deferred, int PeakStash, bool Skipped, int PeakDurableBytes = 0);
         record Move(string Name, LowSpacePatch.Block Block, CrossFileIndex.Source Source);
         static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         static (string, int) Key(LowSpacePatch.Block b) => (Convert.ToHexString(b.Hash), b.Length);
@@ -49,7 +49,7 @@ namespace DepotDownloader
         }
 
         internal static Result Apply(string root, Target[] targets, IEnumerable<CrossFileIndex.Source> sources,
-            CancellationToken token, int stashLimit = 8 * 1024 * 1024, Action<int> durableWriteProgress = null)
+            CancellationToken token, int stashLimit = 8 * 1024 * 1024, Action<int> durableWriteProgress = null, DurableStash durable = null)
         {
             if (stashLimit < 0 || stashLimit > 64 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(stashLimit));
             const int nodeLimit = 250000;
@@ -81,7 +81,7 @@ namespace DepotDownloader
             }
             bool possible = targets.Any(t => t.Blocks.Any(b => index.TryGetValue(Key(b), out var list) &&
                 list.Any(s => !Names.Equals(Canonical(s.Name), Canonical(t.Name)))));
-            if (!possible) return Skip();
+            if (!possible && (durable == null || durable.Bytes == 0)) return Skip();
 
             var moves = new List<Move>();
             foreach (var t in targets)
@@ -94,6 +94,10 @@ namespace DepotDownloader
                 {
                     token.ThrowIfCancellationRequested();
                     if (current != null && LowSpacePatch.Matches(current, b, b.Offset)) continue;
+                    if (durable != null && durable.Contains(b))
+                    {
+                        moves.Add(new(t.Name, b, null)); continue;
+                    }
                     if (!index.TryGetValue(Key(b), out var candidates)) continue;
                     foreach (var s in candidates)
                     {
@@ -116,7 +120,7 @@ namespace DepotDownloader
             {
                 token.ThrowIfCancellationRequested();
                 var m = moves[i]; edges[i] = new();
-                if (!writers.TryGetValue(Canonical(m.Source.Name), out var ids)) continue;
+                if (m.Source == null || !writers.TryGetValue(Canonical(m.Source.Name), out var ids)) continue;
                 long start = m.Source.Block.Offset, end = checked(start + m.Block.Length);
                 int lo = 0, hi = ids.Length;
                 while (lo < hi)
@@ -137,6 +141,8 @@ namespace DepotDownloader
             var candidatesLeft = new Queue<int>(Enumerable.Range(0, moves.Count));
             var released = new bool[moves.Count];
             var stash = new Dictionary<int, byte[]>();
+            var diskStash = new HashSet<int>();
+            var diskUsers = new Dictionary<(string, int), int>();
             long moved = 0; int writes = 0, cycles = 0, deferred = 0, held = 0, peak = 0;
             void Release(int id)
             {
@@ -152,15 +158,24 @@ namespace DepotDownloader
                     while (candidatesLeft.Count > 0 && (!pending.Contains(candidatesLeft.Peek()) || released[candidatesLeft.Peek()])) candidatesLeft.Dequeue();
                     if (candidatesLeft.Count == 0) throw new InvalidDataException("Global dependency graph stalled.");
                     int id = candidatesLeft.Dequeue(); var m = moves[id]; cycles++;
-                    var data = m.Block.Length <= stashLimit - held ? Read(root, m.Source, m.Block) : null;
-                    if (data != null) { stash.Add(id, data); held += data.Length; peak = Math.Max(peak, held); }
+                    var data = durable != null
+                        ? (durable.CanSave(m.Block) ? Read(root, m.Source, m.Block) : null)
+                        : (m.Block.Length <= stashLimit - held ? Read(root, m.Source, m.Block) : null);
+                    if (data != null && durable != null && durable.TrySave(m.Block, data))
+                    {
+                        diskStash.Add(id);
+                        var key = Key(m.Block); diskUsers.TryGetValue(key, out int users); diskUsers[key] = users + 1;
+                    }
+                    else if (data != null && durable == null) { stash.Add(id, data); held += data.Length; peak = Math.Max(peak, held); }
                     else { pending.Remove(id); deferred++; }
                     Release(id); continue;
                 }
                 int i = ready.Dequeue(); if (!pending.Remove(i)) continue;
                 var move = moves[i];
                 byte[] bytes;
-                if (stash.Remove(i, out bytes)) held -= bytes.Length;
+                bool fromDisk = diskStash.Remove(i);
+                if (fromDisk || move.Source == null) bytes = durable.Read(move.Block);
+                else if (stash.Remove(i, out bytes)) held -= bytes.Length;
                 else bytes = Read(root, move.Source, move.Block);
                 if (bytes == null) deferred++;
                 else
@@ -171,10 +186,15 @@ namespace DepotDownloader
                     dst.Position = move.Block.Offset; dst.Write(bytes); dst.Flush(true);
                     moved += bytes.Length; writes++;
                     durableWriteProgress?.Invoke(writes);
+                    if (fromDisk)
+                    {
+                        var key = Key(move.Block);
+                        if (--diskUsers[key] == 0) { diskUsers.Remove(key); durable.ReleaseNew(move.Block); }
+                    }
                 }
                 Release(i);
             }
-            return new(moved, writes, cycles, deferred, peak, false);
+            return new(moved, writes, cycles, deferred, peak, false, durable?.PeakBytes ?? 0);
         }
     }
 }

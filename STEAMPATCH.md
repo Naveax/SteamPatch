@@ -1,4 +1,4 @@
-# SteamPatch V0.5 (experimental lab edition)
+# SteamPatch V0.6 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -69,6 +69,14 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Physical cross-file fixture: two 256 MiB files, 128 blocks of 4 MiB, swapped in place. Previous per-file algorithm would require 536,870,912 expanded network bytes for this specific fixture; V0.5 required zero. 64 cycles, 4 MiB peak stash, 3.249 s move phase and 4.030 s including verification. Peak test process working set 119,164,928 bytes. Synthetic local benchmark, not a live CDN speed comparison; fixture removed.
 - Real public CDN regression passed install, three planning scenarios, one-block repair, no-op and isolated ACF handoff. These public depot tests did not exercise a real cross-file cycle. NuGet reported no vulnerable application packages at the time of scanning.
 - Remaining restrictions: no writes to live Steam installations, no authenticated commercial game acceptance, no physical power-loss acceptance, no comprehensive graph for workloads exceeding the cap, and no independent security approval.
+
+## V0.6 durable global cycle cache
+- The global graph now uses an 8 MiB bounded disk cache by default. Cycle blocks are written and flushed before dependency release, stored under a hash of the exact app/depot/target set, and revalidated by length and SHA-1 before reuse. Fresh entries are removed after the destination write is flushed and all current users have consumed the entry. Recovered entries are retained until successful verification of all selected depots.
+- The cache uses content-addressed filenames, bounded occupancy, same-target recovery, temporary-file promotion, reparse/hardlink checks and explicit corrupt-cache denial. The 64 MiB preflight reserve includes cache headroom. Normal download mode and lab handoff reject unresolved cache state. Recovery of a different selection is intentionally refused; resume the exact selection.
+- Windows offline regression suite: 1315 cases. Actual child-process kill after first flushed global write: V0.5 volatile path needed one simulated network block; V0.6 durable path needed zero. Wrong target, capacity and corruption tests passed.
+- Physical 512 MiB swap benchmark, 64 cycles: 4 MiB peak disk cache, zero network payload, 4.629 s move phase, 5.402 s including verification, 87,625,728 bytes peak working set. V0.5 comparable fixture: 4.030 s including verification. No full-size staging copy. Synthetic data, no real CDN throughput comparison.
+- Public CDN regression: install, plans, repair, no-op and copied ACF handoff passed. No actual public depot cross-file cycle was available.
+- Durability remains forward recovery, not complete rollback. File flush and process-kill acceptance do not establish filesystem directory-entry persistence after physical power loss. The per-file cycle path still uses volatile scratch; graph limits and CDN fallback remain. Corrupt cache is preserved and requires explicit inspection. Live Steam write mode remains disabled.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
