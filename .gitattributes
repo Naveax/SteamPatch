@@ -2,3 +2,4 @@
 *.csproj text eol=lf
 *.config eol=lf
 *.json eol=lf
+*.cmd text eol=crlf

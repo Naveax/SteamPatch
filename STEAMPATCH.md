@@ -1,4 +1,4 @@
-# SteamPatch V0.13 (experimental lab edition)
+# SteamPatch V0.14 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -131,6 +131,13 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Local Windows suite 1982 PASS: five additional cases include both mixed-cache graphs, two injected post-flush IOException recovery scenarios, and malformed donor fallback. Post-flush failures preserve the pending journal and durable cycle bytes, then recover with zero simulated CDN data. These are controlled exceptions, not physical disk-full or power-loss tests.
 - Actual public CDN regression passed including low-space admission, repair, no-op, and current public handoff. V0.12 exact Windows/Linux CI passed. Production remains NO-GO.
 - The initial baseline command completion was unconfirmed by the remote agent. State was inspected before starting a separate baseline test process, whose recorded exit 1 and exception established the failure. No duplicate GitHub run was triggered.
+
+## V0.14 friend-test distribution
+- Start-SteamPatch.cmd opens a small guided Windows test menu. Installed app planning creates a unique isolated temporary workspace and uses ephemeral Steam QR login by default. It never supplies live-write or persistent-login flags. The separate public demo downloads historical Steamworks depot 228989 and transitions to manifest 2779919052309208394.
+- Actual launcher self-test and full demo passed. Old content 25,674,515 bytes, new 25,781,643 bytes; new download 25,230,320 compressed bytes / 25,781,401 expanded bytes, allocation growth estimate 139,264 bytes, 65 MiB effective admission cap, final no-download verification. This is actual CDN data with a simulated downward space cap, not a physical disk quota.
+- Actual anonymous full installed Steamworks plan passed: app 228980, build 27272748, 8 selected installed depots, 182 files, 374 chunks, 262,144,485 bytes, all target manifests matched and download estimate zero. No live game mutation.
+- Anonymous access to installed free and commercial game candidates was denied by Steam. QR authentication requires the account holder to approve the login; authenticated commercial-game acceptance, closed-client live mutation, ACF reconciliation in the real library and launching the updated game through Steam remain blocked. The test package is expressly not a live-game updater.
+- V0.13 exact Windows/Linux CI passed. Friend distribution includes the executable, launcher, documentation, GPL license and exact corresponding source archive. Windows CI now runs the launcher smoke test.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

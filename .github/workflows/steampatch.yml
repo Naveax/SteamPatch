@@ -30,3 +30,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./gui/SteamPatch.ps1 -SelfTest
+      - name: Windows friend launcher smoke test
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'steampatch-launcher'
+          dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -r win-x64 --self-contained false -o $dist --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item gui/Test-SteamPatch.ps1 $dist
+          & (Join-Path $dist 'Test-SteamPatch.ps1') -Action SelfTest
