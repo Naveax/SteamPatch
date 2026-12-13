@@ -16,10 +16,14 @@ namespace DepotDownloader
     {
         public static HttpClient CreateHttpClient()
         {
-            var client = new HttpClient(new SocketsHttpHandler
+            HttpMessageHandler handler = new SocketsHttpHandler
             {
                 ConnectCallback = IPv4ConnectAsync
-            });
+            };
+#if STEAMPATCH_CDN_FAULT_TEST
+            handler = new CdnFaultHandler(handler);
+#endif
+            var client = new HttpClient(handler);
 
             var assemblyVersion = typeof(HttpClientFactory).Assembly.GetName().Version.ToString(fieldCount: 3);
             client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DepotDownloader", assemblyVersion));
