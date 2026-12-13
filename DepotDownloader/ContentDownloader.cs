@@ -618,6 +618,37 @@ namespace DepotDownloader
             }
         }
 
+#if STEAMPATCH_DESKTOP
+        internal static async Task ScanDesktopUpdates()
+        {
+            // The logon callback may precede the license list. Never label that transient state as no entitlement.
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (steam3.Licenses == null && DateTime.UtcNow < deadline) await Task.Delay(100).ConfigureAwait(false);
+            if (steam3.Licenses == null) throw new ContentDownloaderException("Steam account license list unavailable.");
+            var games = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => Directory.Exists(g.Directory)).GroupBy(g => g.AppId).ToArray();
+            foreach (var group in games)
+            {
+                var game = group.First();
+                string status = "unknown";
+                ulong build = 0;
+                try
+                {
+                    if (group.Count() == 1 && game.Depots.Count > 0 && game.Branch == DEFAULT_BRANCH)
+                    {
+                        var target = await RefreshCurrentPublicBuild(game.AppId, game.Depots.Keys);
+                        if (await AccountHasAccess(game.AppId, game.AppId))
+                        {
+                            build = target.Build;
+                            status = DesktopUpdateStatus.Classify(game.BuildId, game.Depots, target, game.UpdateHint);
+                        }
+                    }
+                }
+                catch (Exception e) when (e is ContentDownloaderException or InvalidDataException or OperationCanceledException or IOException) { }
+                Console.WriteLine("STEAMPATCH_UI_UPDATE " + System.Text.Json.JsonSerializer.Serialize(new { game.AppId, InstalledBuild = game.BuildId, TargetBuild = build, Status = status, game.UpdateHint }));
+            }
+            Console.WriteLine("STEAMPATCH_UI_SCAN_COMPLETE " + games.Length);
+        }
+#endif
         static async Task<PublicBuildBinding> RefreshCurrentPublicBuild(uint appId, IEnumerable<uint> selected)
         {
             // Remove any stale response first. A failed/aborted request cannot reuse it.

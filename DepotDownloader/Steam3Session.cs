@@ -517,7 +517,7 @@ namespace DepotDownloader
                         logonDetails.AccessToken = result.RefreshToken;
 
 #if STEAMPATCH_DESKTOP
-                        if (DesktopProtocol.Worker) Console.WriteLine("STEAMPATCH_UI_AUTH_OK");
+                        if (DesktopProtocol.Worker && !DesktopProtocol.Persistent) Console.WriteLine("STEAMPATCH_UI_AUTH_OK");
 #endif
                         if (result.NewGuardData != null)
                         {

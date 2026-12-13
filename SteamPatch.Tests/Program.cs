@@ -1094,6 +1094,14 @@ try
         Console.WriteLine("LIVE_USE_PROBE_PLATFORM_DENIAL_PASS");
     }
 
+    var scanBinding = new PublicBuildBinding(1007, 42, new Dictionary<uint,ulong>{{1004,123}});
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="current","scan current exact binding");passed++;
+    Check(DesktopUpdateStatus.Classify(41,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="available","scan build changed");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,122}},scanBinding,false)=="available","scan manifest changed");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,123}},scanBinding,true)=="local-pending","scan pending Steam state");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1005,123}},scanBinding,false)=="unknown","scan depot identity differs");passed++;
+    Check(DesktopUpdateStatus.Classify(0,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="unknown","scan unknown build");passed++;
+    Console.WriteLine("DESKTOP_UPDATE_CLASSIFICATION_PASS 6 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

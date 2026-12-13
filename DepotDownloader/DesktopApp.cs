@@ -17,6 +17,7 @@ namespace DepotDownloader
     internal static class DesktopProtocol
     {
         internal static bool Worker { get; set; }
+        internal static bool Persistent { get; set; }
     }
 
     internal sealed class DesktopApp : Form
@@ -29,17 +30,21 @@ namespace DepotDownloader
         readonly PictureBox qr = new();
         Form qrDialog;
         readonly ProgressBar progress = new();
-        readonly Button refresh = new(), scan = new(), copy = new(), resume = new(), downloads = new(), cancel = new();
+        readonly Button refresh = new(), scan = new(), copy = new(), cancel = new(), login = new(), forget = new(), updateAll = new();
+        readonly CheckBox onlyUpdates = new();
+        readonly HashSet<uint> available = new();
+        readonly Label accountStatus = new();
+        bool scanComplete;
         readonly RichTextBox journal = new();
         readonly Dictionary<uint, string> observations = new();
         List<SteamLibrary.InstalledGame> inventory = [];
         Process worker;
         bool busy;
-        string lastLab;
-        string planJson;
+
+
         bool qrObserved;
         string lastError;
-        string workRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamPatch", "Workspaces");
+
         SteamLibrary.InstalledGame Selected => games.CurrentRow?.Tag as SteamLibrary.InstalledGame;
 
         internal static int Run(bool selfTest)
@@ -72,7 +77,14 @@ namespace DepotDownloader
                                 if (await app.ExecuteAsync(["--desktop-protocol-selftest"], Path.GetTempPath()) != 0 || !app.qrObserved || app.qrDialog != null ||
                                    !app.journal.Text.Contains("Steam oturumu onaylandı.") || app.journal.Text.Contains("example.invalid"))
                                     throw new InvalidOperationException("Private QR worker protocol smoke failed.");
-                                Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS");
+                                uint fixture = app.inventory[0].AppId;
+                                app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "available" }));
+                                app.onlyUpdates.Checked = true;
+                                if (app.games.Rows.Count != 1 || app.copy.Enabled || app.updateAll.Enabled) throw new InvalidOperationException("Update filter or mutation gate failed.");
+                                app.onlyUpdates.Checked = false;
+                                app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "unknown" }));
+                                if (app.available.Count != 0) throw new InvalidOperationException("Unknown update status promoted.");
+                                Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS updateFilter=PASS");
                                 result = 0;
                             }
                             catch (Exception e) { Console.Error.WriteLine(e.Message); }
@@ -106,20 +118,29 @@ namespace DepotDownloader
             Controls.Add(root);
             var heading = new Panel { Dock = DockStyle.Fill };
             var logo = new Label { Text = "STEAMPATCH", Font = new Font("Segoe UI", 25, FontStyle.Bold), AutoSize = true, ForeColor = Ink, Location = new Point(0, 0) };
-            var subtitle = new Label { Text = "Oyun kitaplığı  /  Akıllı alan analizi  /  Güvenli kopya güncellemesi", ForeColor = Muted, AutoSize = true, Location = new Point(3, 46) };
+            var subtitle = new Label { Text = "Steam oyunları / Tek hesap / Güncellemeler", ForeColor = Muted, AutoSize = true, Location = new Point(3, 46) };
             heading.Controls.Add(logo); heading.Controls.Add(subtitle);
-            var version = new Label { Text = "WINDOWS  •  DENEYSEL v0.24", ForeColor = Accent, Dock = DockStyle.Right, TextAlign = ContentAlignment.TopRight, Width = 260 };
+            var version = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 420, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+            Style(forget, "Çıkış yap", false); forget.Dock = DockStyle.None; forget.Size = new Size(90, 33);
+            Style(login, "Steam girişi", true); login.Dock = DockStyle.None; login.Size = new Size(118, 33);
+            accountStatus.Text = DesktopSession.Exists ? "Oturum kayıtlı" : "Giriş yapılmadı"; accountStatus.ForeColor = Muted; accountStatus.AutoSize = true; accountStatus.Margin = new Padding(6, 10, 5, 0);
+            version.Controls.Add(forget); version.Controls.Add(login); version.Controls.Add(accountStatus);
+            login.Click += async (_, _) => await LoginAsync(false);
+            forget.Click += async (_, _) => await LoginAsync(true);
             heading.Controls.Add(version); root.Controls.Add(heading, 0, 0);
             var stats = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(0, 0, 0, 12) };
             for (int i = 0; i < 3; i++) stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-            Stat(stats, 0, "KURULU OYUN", count); Stat(stats, 1, "YEREL GÜNCELLEME İŞARETİ", updates); Stat(stats, 2, "SEÇİLİ DİSKTE BOŞ ALAN", free);
+            Stat(stats, 0, "KURULU OYUN", count); Stat(stats, 1, "GÜNCELLEME BULUNAN", updates); Stat(stats, 2, "SEÇİLİ DİSKTE BOŞ ALAN", free);
             root.Controls.Add(stats, 0, 1);
-            var filter = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(0, 3, 0, 6) };
-            filter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); filter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
+            var filter = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(0, 3, 0, 6) };
+            filter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); filter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190)); filter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
             search.Dock = DockStyle.Fill; search.PlaceholderText = "Oyun adı veya App ID ile ara..."; search.BackColor = PanelColor; search.ForeColor = Ink; search.BorderStyle = BorderStyle.FixedSingle;
             search.Font = new Font("Segoe UI", 12); search.TextChanged += (_, _) => ShowGames();
             Style(refresh, "Yenile", false); refresh.Dock = DockStyle.Fill; refresh.Click += (_, _) => Reload();
-            filter.Controls.Add(search, 0, 0); filter.Controls.Add(refresh, 1, 0); root.Controls.Add(filter, 0, 2);
+            filter.Controls.Add(search, 0, 0);
+            onlyUpdates.Text = "Yalnız güncellemeler"; onlyUpdates.ForeColor = Ink; onlyUpdates.Dock = DockStyle.Fill;
+            onlyUpdates.CheckedChanged += (_, _) => ShowGames();
+            filter.Controls.Add(onlyUpdates, 1, 0); filter.Controls.Add(refresh, 2, 0); root.Controls.Add(filter, 0, 2);
 
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62)); body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
@@ -144,10 +165,10 @@ namespace DepotDownloader
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             detail.Dock = DockStyle.Fill; detail.Font = new Font("Segoe UI", 13, FontStyle.Bold); detail.ForeColor = Ink;
             result.Dock = DockStyle.Fill; result.ForeColor = Muted; result.AutoEllipsis = true;
-            Style(scan, "Güncellemeyi tara", true); scan.Click += async (_, _) => await ScanAsync();
-            Style(copy, "Kopyada güncelle  (≤ 2 GiB)", false); copy.Click += async (_, _) => await CopyAsync(false);
-            Style(resume, "Kopya işlemini sürdür", false); resume.Click += async (_, _) => await CopyAsync(true);
-            side.Controls.Add(detail, 0, 0); side.Controls.Add(result, 0, 1); side.Controls.Add(scan, 0, 2); side.Controls.Add(copy, 0, 3); side.Controls.Add(resume, 0, 4);
+            Style(scan, "Güncellemeleri tara", true); scan.Click += async (_, _) => await ScanAsync();
+            Style(copy, "Seçilen oyunu güncelle", true);
+            Style(updateAll, "Tüm oyunları güncelle", true);
+            side.Controls.Add(detail, 0, 0); side.Controls.Add(result, 0, 1); side.Controls.Add(scan, 0, 2); side.Controls.Add(copy, 0, 3); side.Controls.Add(updateAll, 0, 4);
             var activity = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Margin = new Padding(0, 8, 0, 3) };
             activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 31)); activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 0)); activity.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             qrText.Text = "İşlem günlüğü"; qrText.ForeColor = Muted; qrText.Dock = DockStyle.Fill; qrText.TextAlign = ContentAlignment.MiddleLeft;
@@ -156,9 +177,9 @@ namespace DepotDownloader
             journal.Dock = DockStyle.Fill; journal.BackColor = Bg; journal.ForeColor = Ink; journal.ReadOnly = true; journal.BorderStyle = BorderStyle.None; journal.Font = new Font("Consolas", 9);
             activity.Controls.Add(qrText, 0, 0); activity.Controls.Add(journal, 0, 2);
             side.Controls.Add(activity, 0, 5);
-            Style(downloads, "Steam indirmelerini aç", false);
-            downloads.Click += (_, _) => { try { Process.Start(new ProcessStartInfo("steam://nav/downloads") { UseShellExecute = true }); } catch { MessageBox.Show("Steam açılamadı."); } };
-            side.Controls.Add(downloads, 0, 6); body.Controls.Add(side, 1, 0); root.Controls.Add(body, 0, 3);
+            var liveNote = new Label { Text = "Doğrudan güncelleme motoru henüz kabul edilmedi. Tarama açık; canlı yazma kapalı.", Dock = DockStyle.Fill, ForeColor = Muted };
+            side.Controls.Add(liveNote, 0, 6);
+            body.Controls.Add(side, 1, 0); root.Controls.Add(body, 0, 3);
             var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(0, 12, 0, 3) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
             status.Text = "Hazır"; status.ForeColor = Muted; status.Dock = DockStyle.Fill; status.TextAlign = ContentAlignment.MiddleLeft;
@@ -219,7 +240,8 @@ namespace DepotDownloader
             try
             {
                 inventory = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => Directory.Exists(g.Directory)).OrderByDescending(g => g.UpdateHint).ThenBy(g => g.Name).ToList();
-                count.Text = inventory.Count.ToString(); updates.Text = inventory.Count(g => g.UpdateHint).ToString(); ShowGames();
+                observations.Clear(); available.Clear(); scanComplete = false; onlyUpdates.Checked = false;
+                count.Text = inventory.Count.ToString(); updates.Text = "—"; ShowGames();
                 status.Text = inventory.Count == 0 ? "Kurulu Steam oyunu bulunamadı." : "Kitaplık hazır";
             }
             catch { status.Text = "Steam kitaplığı okunamadı."; }
@@ -229,7 +251,7 @@ namespace DepotDownloader
         {
             uint? selected = Selected?.AppId;
             games.Rows.Clear();
-            foreach (var g in inventory.Where(g => g.Name.Contains(search.Text, StringComparison.OrdinalIgnoreCase) || g.AppId.ToString().Contains(search.Text)))
+            foreach (var g in inventory.Where(g => (!onlyUpdates.Checked || available.Contains(g.AppId)) && (g.Name.Contains(search.Text, StringComparison.OrdinalIgnoreCase) || g.AppId.ToString().Contains(search.Text))))
             {
                 string label = observations.TryGetValue(g.AppId, out var observed) ? observed : g.UpdateHint ? "Güncelleme işareti" : "Kurulu / taranmadı";
                 int index = games.Rows.Add(g.Name, g.BuildId.ToString(), label); games.Rows[index].Tag = g;
@@ -244,9 +266,9 @@ namespace DepotDownloader
             detail.Text = g == null ? "Bir oyun seçin" : g.Name + "\nApp " + g.AppId + "  •  " + g.Depots.Count + " depot";
             result.Text = g == null ? "" : observations.TryGetValue(g.AppId, out var s) ? s : "Build " + g.BuildId + "  |  " + g.Branch;
             try { free.Text = g == null ? "—" : FormatBytes(DiskBudget.Query(g.Directory).FreeBytes); } catch { free.Text = "—"; }
-            scan.Enabled = !busy && g != null;
-            copy.Enabled = !busy && g != null && g.StateFlags == 4 && !g.UpdateHint && g.Branch == "public";
-            resume.Enabled = !busy; refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy; downloads.Enabled = !busy;
+            scan.Enabled = !busy && inventory.Count > 0;
+            copy.Enabled = false; updateAll.Enabled = false; login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
+            refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy;
         }
 
         void Log(string line)
@@ -270,7 +292,7 @@ namespace DepotDownloader
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
                 layout.Controls.Add(new Label { Text = "Steam Guard ile giriş\nTelefonunuzdan QR kodunu okutun.", Dock = DockStyle.Fill, Font = new Font("Segoe UI", 12), TextAlign = ContentAlignment.MiddleCenter }, 0, 0);
                 layout.Controls.Add(qr, 0, 1);
-                layout.Controls.Add(new Label { Text = "Kod yenilenebilir. Hesap bilgileri kaydedilmez.", Dock = DockStyle.Fill, ForeColor = Muted, TextAlign = ContentAlignment.MiddleCenter }, 0, 2);
+                layout.Controls.Add(new Label { Text = "Oturum bu Windows kullanıcısı için şifreli saklanır.", Dock = DockStyle.Fill, ForeColor = Muted, TextAlign = ContentAlignment.MiddleCenter }, 0, 2);
                 qrDialog.Controls.Add(layout);
                 qrDialog.FormClosing += (_, e) => { if (qrDialog != null) { e.Cancel = true; qrDialog.Hide(); qrText.Text = "QR gizlendi; yeni kod bekleniyor"; } };
             }
@@ -289,8 +311,18 @@ namespace DepotDownloader
         {
             // Never retain raw authentication output, account names, QR text or URLs.
             if (line.StartsWith("STEAMPATCH_UI_QR ", StringComparison.Ordinal)) { ShowQr(line[17..]); status.Text = "Steam hesabı onayı bekleniyor"; return; }
+            if (line == "STEAMPATCH_UI_RELOGIN_REQUIRED") { accountStatus.Text = "Tekrar giriş gerekli"; lastError = "Steam girişi gerekli. Giriş düğmesini kullanın."; return; }
+            if (line.StartsWith("STEAMPATCH_UI_UPDATE ", StringComparison.Ordinal))
+            {
+                using var doc = JsonDocument.Parse(line["STEAMPATCH_UI_UPDATE ".Length..]); var value = doc.RootElement;
+                uint id = value.GetProperty("AppId").GetUInt32(); string state = value.GetProperty("Status").GetString();
+                observations[id] = state == "available" ? "Güncelleme var" : state == "current" ? "Kurulu manifestler güncel" : state == "local-pending" ? "Steam yerel işlem bekliyor" : "Doğrulanamadı";
+                if (state == "available" || state == "local-pending") available.Add(id); else available.Remove(id);
+                updates.Text = available.Count.ToString(); ShowGames(); return;
+            }
+            if (line.StartsWith("STEAMPATCH_UI_SCAN_COMPLETE ", StringComparison.Ordinal)) { scanComplete = true; Log("Kütüphane taraması tamamlandı."); return; }
             if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; Log("Steam oturumu onaylandı."); return; }
-            if (line.StartsWith("STEAMPATCH_PLAN ", StringComparison.Ordinal)) { planJson = line[16..]; return; }
+
             if (line.StartsWith("STEAMPATCH_COPY ", StringComparison.Ordinal)) { Log("İzole oyun kopyası doğrulandı."); return; }
             if (line.StartsWith("STEAMPATCH_OVERLAY ", StringComparison.Ordinal)) { Log("Depot çakışmaları doğrulandı."); return; }
             if (line.StartsWith("STEAMPATCH_SPACE ", StringComparison.Ordinal)) { Log("Disk alanı kontrol edildi."); return; }
@@ -317,7 +349,10 @@ namespace DepotDownloader
             if (Path.GetFileNameWithoutExtension(path).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("SteamPatch.exe üzerinden başlatın.");
             info.ArgumentList.Add("--desktop-worker");
-            foreach (var arg in args) info.ArgumentList.Add(arg);
+            var argv = args.ToArray();
+            if (argv.Length > 0 && argv[0] is "--desktop-login" or "--desktop-scan" or "--desktop-forget")
+                info.ArgumentList.Add("--desktop-session");
+            foreach (var arg in argv) info.ArgumentList.Add(arg);
             using var p = new Process { StartInfo = info };
             if (!p.Start()) throw new InvalidOperationException("Worker did not start.");
             worker = p; p.StandardInput.Close();
@@ -348,85 +383,29 @@ namespace DepotDownloader
             finally { busy = false; cancel.Enabled = false; HideQr(); ShowGames(); }
         }
 
-        string NewWorkspace(bool marker)
+        async Task LoginAsync(bool logout)
         {
-            LowSpacePatch.GuardMetadata(workRoot);
-            Directory.CreateDirectory(workRoot);
-            LowSpacePatch.GuardMetadata(workRoot);
-            var lab = Path.Combine(workRoot, Guid.NewGuid().ToString("N"));
-            LowSpacePatch.GuardMetadata(lab);
-            if (marker) { Directory.CreateDirectory(lab); using var f = File.Open(Path.Combine(lab, ".steampatch-lab"), FileMode.CreateNew); }
-            return lab;
+            if (logout && MessageBox.Show(this, "Bu bilgisayardaki SteamPatch oturumunu kaldır?", "Çıkış", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            await RunOperation(async () =>
+            {
+                if (await ExecuteAsync([logout ? "--desktop-forget" : "--desktop-login"], Path.GetTempPath()) != 0) throw new InvalidOperationException("Hesap işlemi başarısız.");
+                accountStatus.Text = logout ? "Giriş yapılmadı" : "Bağlı";
+                if (logout) { observations.Clear(); available.Clear(); scanComplete = false; onlyUpdates.Checked = false; updates.Text = "—"; }
+            });
         }
 
         async Task ScanAsync()
         {
-            var game = Selected; if (game == null) return;
+            if (!DesktopSession.Exists) { MessageBox.Show(this, "Önce Steam girişi düğmesine basın. Oturum bu Windows kullanıcısı için saklanır."); return; }
             await RunOperation(async () =>
             {
-                var lab = NewWorkspace(true); planJson = null;
-                Log("Kurulu oyun salt okunur taranıyor.");
-                int rc = await ExecuteAsync(["-app", game.AppId.ToString(), "-dir", lab, "-plan-installed", "-qr"], lab);
-                if (rc != 0 || planJson == null) throw new InvalidOperationException("Tarama başarısız (kod " + rc + ").");
-                using var parsed = JsonDocument.Parse(planJson);
-                var p = parsed.RootElement;
-                long download = p.GetProperty("CompressedUpperBytes").GetInt64(), growth = p.GetProperty("AllocationGrowthBytes").GetInt64();
-                bool fits = p.GetProperty("Fits").GetBoolean();
-                bool changed = p.GetProperty("Depots").EnumerateArray().Any(d => d.GetProperty("Status").GetString() == "different");
-                observations[game.AppId] = changed ? "Yeni manifest • ≤ " + FormatBytes(download) :
-                    download == 0 ? "İçerik eşleşiyor" : "Onarım ≤ " + FormatBytes(download);
-                Log("İndirme üst sınırı: " + FormatBytes(download));
-                Log("Ek disk alanı: " + FormatBytes(growth));
-                Log("64 MiB rezerv dahil: " + (fits ? "alan yeterli" : "alan yetersiz"));
-            });
-        }
-
-        async Task CopyAsync(bool recover)
-        {
-            var game = Selected;
-            if (!recover && game == null) return;
-            string lab;
-            if (recover)
-            {
-                using var dialog = new FolderBrowserDialog { Description = "İzole SteamPatch kopyasını seçin", SelectedPath = lastLab ?? workRoot };
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                lab = Path.GetFullPath(dialog.SelectedPath);
-                if (!lab.StartsWith(Path.GetFullPath(workRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) { MessageBox.Show("Yalnızca SteamPatch çalışma klasörleri seçilebilir."); return; }
-            }
-            else
-            {
-                if (MessageBox.Show(this, "En fazla 2 GiB boyutlu ayrı bir oyun kopyası hazırlanır ve güncellenir. Orijinal oyun değişmez. Devam edilsin mi?", "İzole güncelleme", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-                lab = NewWorkspace(false);
-            }
-            lastLab = lab;
-            await RunOperation(async () =>
-            {
-                Log("Çalışma klasörü: " + lab);
-                if (!recover)
-                {
-                    status.Text = "Doğrulanmış kopya hazırlanıyor";
-                    if (await ExecuteAsync(["--prepare-installed-copy", game.AppId.ToString(), lab], workRoot) != 0) throw new InvalidOperationException("Kopya hazırlanamadı; 2 GiB sınırı ve boş alanı kontrol edin.");
-                }
-                LowSpacePatch.GuardMetadata(lab);
-                if (!File.Exists(Path.Combine(lab, ".steampatch-lab"))) throw new InvalidOperationException("Tamamlanmış kopya işareti bulunamadı.");
-                string meta = Path.Combine(lab, ".DepotDownloader");
-                using var receipt = JsonDocument.Parse(HandoffCommit.ReadProtected(Path.Combine(meta, "copy-receipt.json")));
-                var r = receipt.RootElement; uint id = r.GetProperty("AppId").GetUInt32();
-                string digest = r.GetProperty("AcfSHA256").GetString();
-                var acf = Path.Combine(meta, "appmanifest_" + id + ".acf");
-                if (File.Exists(acf + "." + digest + ".bak"))
-                {
-                    if (File.Exists(Path.Combine(meta, "handoff-witness.json")))
-                        if (await ExecuteAsync(["--lab-recover-handoff", lab, id.ToString(), digest], lab) != 0) throw new InvalidOperationException("Teslim kurtarması başarısız.");
-                    if (await ExecuteAsync(["--lab-verify-handoff", lab, id.ToString(), digest], lab) != 0) throw new InvalidOperationException("Tamamlanan kopya doğrulanamadı.");
-                    Log("Kopya zaten tamamlanmış."); return;
-                }
-                var args = new List<string> { "-app", id.ToString(), "-dir", lab, "-lab-update-current", digest, "-steam-source", id.ToString(), "-qr", "-depot" };
-                args.AddRange(r.GetProperty("Depots").EnumerateArray().Select(x => x.GetUInt32().ToString()));
-                if (await ExecuteAsync(args, lab) != 0) throw new InvalidOperationException("Kopya güncellemesi durdu. Sürdür seçeneğiyle tekrar deneyebilirsiniz.");
-                if (await ExecuteAsync(["--lab-verify-handoff", lab, id.ToString(), digest], lab) != 0) throw new InvalidOperationException("Son bütünlük kontrolü başarısız.");
-                observations[id] = "Kopya güncellemesi başarılı";
-                Log("Kopya hazır. Orijinal Steam kurulumu değiştirilmedi.");
+                scanComplete = false; available.Clear(); observations.Clear(); onlyUpdates.Checked = false; updates.Text = "—";
+                Log("Tüm kurulu oyunlar tek Steam oturumuyla taranıyor.");
+                if (await ExecuteAsync(["--desktop-scan"], Path.GetTempPath()) != 0 || !scanComplete)
+                    throw new InvalidOperationException("Tarama tamamlanamadı.");
+                onlyUpdates.Checked = available.Count > 0;
+                Log("Güncelleme veya bekleyen işlem: " + available.Count);
+                Log("Doğrulanamayan oyun: " + observations.Values.Count(v => v == "Doğrulanamadı"));
             });
         }
     }

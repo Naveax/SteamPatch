@@ -58,6 +58,9 @@ jobs:
           Get-Content ($out+'.err')
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
           if ((Get-Content $out -Raw) -notmatch 'STEAMPATCH_DESKTOP_SELFTEST_PASS') { throw 'Desktop acceptance marker missing.' }
+          $account = Start-Process -FilePath $files[0].FullName -ArgumentList '--desktop-session-selftest' -RedirectStandardOutput ($out+'.account') -RedirectStandardError ($out+'.account.err') -PassThru -Wait
+          Get-Content ($out+'.account')
+          if ($account.ExitCode -ne 0 -or (Get-Content ($out+'.account') -Raw) -notmatch 'DESKTOP_SESSION_DPAPI_ATOMIC_TAMPER_PASS') { throw 'Account persistence selftest failed.' }
       - name: Windows friend launcher smoke test
         if: runner.os == 'Windows'
         shell: powershell

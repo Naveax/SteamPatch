@@ -24,10 +24,16 @@ namespace DepotDownloader
 #if STEAMPATCH_DESKTOP
             if (args.Length == 0 || (args.Length == 1 && args[0] == "--desktop-selftest"))
                 return DesktopApp.Run(args.Length != 0);
+            if (args.Length == 1 && args[0] == "--desktop-session-selftest") return DesktopSession.SelfTest();
             if (args.Length > 0 && args[0] == "--desktop-worker")
             {
                 DesktopProtocol.Worker = true;
                 args = args.Skip(1).ToArray();
+                if (args.Length > 0 && args[0] == "--desktop-session")
+                {
+                    DesktopProtocol.Persistent = true;
+                    args = args.Skip(1).ToArray();
+                }
                 if (args.Length == 1 && args[0] == "--desktop-protocol-selftest")
                 {
                     using var generator = new QRCoder.QRCodeGenerator();
@@ -37,6 +43,25 @@ namespace DepotDownloader
                     Console.WriteLine("STEAMPATCH_UI_AUTH_OK");
                     return 0;
                 }
+            }
+#endif
+#if STEAMPATCH_DESKTOP
+            using var desktopAccountLock = DesktopProtocol.Persistent ? DesktopSession.Lock() : null;
+            if (DesktopProtocol.Persistent && args.Length == 1 && args[0] == "--desktop-forget")
+            {
+                DesktopSession.Forget();
+                return 0;
+            }
+            if (DesktopProtocol.Persistent && args.Length == 1 && args[0] is "--desktop-login" or "--desktop-scan")
+            {
+                AccountSettingsStore.LoadFromFile("steampatch-account-v1.dpapi", false);
+                try
+                {
+                    if (!DesktopSession.Connect(args[0] == "--desktop-login")) return 1;
+                    if (args[0] == "--desktop-scan") await ContentDownloader.ScanDesktopUpdates().ConfigureAwait(false);
+                    return 0;
+                }
+                finally { ContentDownloader.ShutdownSteam3(); }
             }
 #endif
             if (args.Length > 0 && args[0] == "--lab-verify-handoff")
@@ -574,6 +599,9 @@ namespace DepotDownloader
 
         static bool InitializeSteam(string username, string password)
         {
+#if STEAMPATCH_DESKTOP
+            if (DesktopProtocol.Persistent) return DesktopSession.Connect(false);
+#endif
             if (!ContentDownloader.Config.UseQrCode)
             {
                 if (username != null && password == null && (!ContentDownloader.Config.RememberPassword || !AccountSettingsStore.Instance.LoginTokens.ContainsKey(username)))
