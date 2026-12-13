@@ -118,6 +118,51 @@ if (args.Length == 2 && args[0] == "--physical-10g")
     Console.WriteLine($"DENSE_PASS bytes={f.Length} changed={size} seconds={timer.Elapsed.TotalSeconds:F3}");
     return;
 }
+if(args.Length==2 && args[0]=="--single-cycle-benchmark")
+{
+    var dir=args[1];const int size=4*1024*1024,count=64;
+    var data=new byte[size];var original=new LowSpacePatch.Block[count];
+    for(int i=0;i<count;i++)
+    {
+        new Random(18000+i).NextBytes(data);
+        original[i]=new((long)i*size,size,SHA1.HashData(data));
+    }
+    var target=original.Reverse().Select((b,i)=>b with {Offset=(long)i*size}).ToArray();
+    foreach(bool durable in new[]{false,true})
+    {
+        var path=Path.Combine(dir,durable?"durable.bin":"volatile.bin");
+        using(var f=File.Open(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+        {
+            for(int i=0;i<count;i++){new Random(18000+i).NextBytes(data);f.Write(data);}
+            f.Flush(true);
+            if((File.GetAttributes(path)&(FileAttributes.SparseFile|FileAttributes.Compressed))!=0)throw new Exception("Non-dense fixture");
+            var cache=durable?new DurableStash(dir,[new(7,8,9,6)],8*1024*1024):null;
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var missing=LowSpacePatch.Prepare(f,(long)size*count,target,original,default,cache);
+            var patch=watch.Elapsed.TotalSeconds;
+            if(missing.Count!=0||LowSpacePatch.Prepare(f,(long)size*count,target,[],default,cache).Count!=0)throw new Exception("Cycle benchmark verification");
+            if(cache!=null&&(cache.PeakBytes>8*1024*1024||cache.PeakBytes==0||cache.Bytes!=0))throw new Exception("Cycle stash accounting");
+            Console.WriteLine($"SINGLE_CYCLE_BENCH_PASS mode={(durable?"durable":"volatile")} bytes={f.Length} missing={missing.Count} peakDisk={cache?.PeakBytes??0} patchSeconds={patch:F3} verifiedSeconds={watch.Elapsed.TotalSeconds:F3}");
+            cache?.Complete();
+        }
+        File.Delete(path);
+    }
+    return;
+}
+if(args.Length==2 && args[0]=="--single-disk-crash-worker")
+{
+    var dir=args[1];var a=new byte[4096];var b=new byte[4096];
+    new Random(345).NextBytes(a);new Random(346).NextBytes(b);
+    var aa=new LowSpacePatch.Block(0,a.Length,SHA1.HashData(a));var bb=new LowSpacePatch.Block(4096,b.Length,SHA1.HashData(b));
+    var receipt=new PatchReceipt(7,8,9,6);
+    PatchJournal.Begin(dir,receipt);
+    var disk=new DurableStash(dir,[receipt],8192);
+    using var f=File.Open(Path.Combine(dir,"payload.bin"),FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+    LowSpacePatch.Prepare(f,8192,[bb with {Offset=0},aa with {Offset=4096}],[aa,bb],default,disk,count=>{
+        if(count==1){Console.WriteLine("SINGLE_DISK_CRASH_READY");Console.Out.Flush();Thread.Sleep(Timeout.Infinite);}
+    });
+    throw new Exception("Expected process kill");
+}
 if(args.Length==2 && args[0]=="--global-disk-crash-worker")
 {
     var dir=args[1];var a=new byte[4096];var b=new byte[4096];
@@ -548,6 +593,56 @@ try
     try{new DurableStash(corruptLab,[dr],4096);}catch(InvalidDataException){corruptDenied=true;}
     Check(corruptDenied&&File.Exists(entry),"corrupt stash preserved");passed++;
     Console.WriteLine("DISK_STASH_BUDGET_CORRUPTION_PASS");
+    var singleLab=Path.Combine(root,"single-disk-crash");Directory.CreateDirectory(singleLab);
+    var singlePath=Path.Combine(singleLab,"payload.bin");File.WriteAllBytes(singlePath,[..da,..db]);
+    var singleStart=new System.Diagnostics.ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true};
+    foreach(var arg in new[]{typeof(Program).Assembly.Location,"--single-disk-crash-worker",singleLab})singleStart.ArgumentList.Add(arg);
+    using(var child=System.Diagnostics.Process.Start(singleStart))
+    {
+        try
+        {
+            var ready=child.StandardOutput.ReadLineAsync();
+            Check(ready.Wait(TimeSpan.FromSeconds(15))&&ready.Result=="SINGLE_DISK_CRASH_READY","single stash child ready");
+            child.Kill(true);Check(child.WaitForExit(15000),"single stash child stopped");
+        }
+        finally{if(!child.HasExited){child.Kill(true);child.WaitForExit();}}
+    }
+    Check(PatchJournal.Read(singleLab,7,8,9)==dr,"single receipt retained");
+    var singleCache=new DurableStash(singleLab,[dr],8192);
+    Check(singleCache.Bytes==4096,"single cycle block persisted");
+    using(var f=File.Open(singlePath,FileMode.Open,FileAccess.ReadWrite))
+        Check(LowSpacePatch.Prepare(f,8192,Manifest([db,da]),Manifest([da,db]),default,singleCache).Count==0,"single recovery needs zero network");
+    Check(File.ReadAllBytes(singlePath).SequenceEqual(db.Concat(da)),"single recovery final bytes");
+    singleCache.Complete();PatchJournal.Complete(singleLab,7,8,9);passed++;
+    Console.WriteLine("SINGLE_DISK_PROCESS_KILL_ZERO_NETWORK_PASS");
+
+    // Compare hundreds of variable-length reorderings against the exact final payload.
+    var durableLab=Path.Combine(root,"single-differential");Directory.CreateDirectory(durableLab);
+    var durablePath=Path.Combine(durableLab,"payload.bin");
+    for(int round=0;round<160;round++)
+    {
+        var before=Enumerable.Range(0,rng.Next(3,24)).Select(_=>Bytes(rng.Next(64,2049))).ToArray();
+        var after=before.OrderBy(_=>rng.Next()).ToList();
+        if(round%3==0)after.Insert(0,after[^1]);
+        if(round%5==0)after.RemoveAt(after.Count-1);
+        if(round%7==0)after.Insert(1,Bytes(777));
+        var oldBlocks=Manifest(before);var newBlocks=Manifest(after.ToArray());
+        long length=after.Sum(x=>(long)x.Length);
+        File.WriteAllBytes(durablePath,before.SelectMany(x=>x).ToArray());
+        int cap=round%4==0?0:8192;
+        var durableCache=new DurableStash(durableLab,[dr],cap);
+        using(var f=File.Open(durablePath,FileMode.Open,FileAccess.ReadWrite))
+        {
+            var miss=LowSpacePatch.Prepare(f,length,newBlocks,oldBlocks,default,durableCache);
+            foreach(int i in miss){f.Position=newBlocks[i].Offset;f.Write(after[i]);}
+            f.Flush(true);
+            Check(LowSpacePatch.Prepare(f,length,newBlocks,[],default,durableCache).Count==0,"durable differential final");
+        }
+        Check(File.ReadAllBytes(durablePath).SequenceEqual(after.SelectMany(x=>x)),"durable differential bytes");
+        Check(durableCache.PeakBytes<=cap,"single durable capacity");
+        durableCache.Complete();passed++;
+    }
+    Console.WriteLine("SINGLE_DURABLE_DIFFERENTIAL_PASS 160 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

@@ -140,7 +140,7 @@ namespace DepotDownloader
 
         // Returns target indices needing network data. Every reused chunk is verified before writing.
         internal static List<int> Prepare(FileStream f, long targetLength, Block[] targets,
-            Block[] old, CancellationToken token)
+            Block[] old, CancellationToken token, DurableStash durable = null, Action<int> durableWriteProgress = null)
         {
             RequireSingleLink(f);
             ValidateBlocks(targetLength, targets);
@@ -158,6 +158,10 @@ namespace DepotDownloader
                 token.ThrowIfCancellationRequested();
                 var b = targets[i];
                 if (Matches(f, b, b.Offset)) continue;
+                if (durable != null && durable.Contains(b))
+                {
+                    moves[i] = new Move(i, -1); continue;
+                }
                 if (source.TryGetValue(Convert.ToHexString(b.Hash), out var candidates))
                 {
                     var match = candidates.FirstOrDefault(c => c.Length == b.Length && Matches(f, b, c.Offset));
@@ -172,6 +176,7 @@ namespace DepotDownloader
             var degree = moves.Keys.ToDictionary(i => i, _ => 0);
             foreach (var m in moves.Values)
             {
+                if (m.Source == -1) { edges[m.Index] = new(); continue; }
                 var endRead = checked(m.Source + targets[m.Index].Length);
                 int lo = 0, hi = targets.Length;
                 while (lo < hi)
@@ -191,6 +196,19 @@ namespace DepotDownloader
             const int stashLimit = 8 * 1024 * 1024;
             int stashBytes = 0;
             var stash = new Dictionary<int, byte[]>();
+            var diskStash = new HashSet<int>();
+            var diskUsers = new Dictionary<string, int>(StringComparer.Ordinal);
+            int writes = 0;
+            string DiskKey(Block b) => Convert.ToHexString(b.Hash) + "-" + b.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            void WriteBlock(Block b, ReadOnlySpan<byte> bytes)
+            {
+                f.Position = b.Offset; f.Write(bytes);
+                if (durable != null || durableWriteProgress != null)
+                {
+                    f.Flush(true);
+                    durableWriteProgress?.Invoke(++writes);
+                }
+            }
             var released = new HashSet<int>();
             void Release(int id)
             {
@@ -205,15 +223,24 @@ namespace DepotDownloader
                 {
                     int cycle = pending.First(i => !released.Contains(i));
                     var block = targets[cycle];
-                    if (block.Length <= stashLimit - stashBytes)
+                    if (durable != null ? durable.CanSave(block) : block.Length <= stashLimit - stashBytes)
                     {
                         var data = new byte[block.Length];
                         f.Position = moves[cycle].Source;
                         f.ReadExactly(data);
                         if (SHA1.HashData(data).AsSpan().SequenceEqual(block.Hash))
                         {
-                            stash.Add(cycle, data);
-                            stashBytes += data.Length;
+                            if (durable != null)
+                            {
+                                if (!durable.TrySave(block, data)) throw new IOException("Recovery cache budget changed during serial patch.");
+                                diskStash.Add(cycle);
+                                var key = DiskKey(block); diskUsers.TryGetValue(key, out int users); diskUsers[key] = users + 1;
+                            }
+                            else
+                            {
+                                stash.Add(cycle, data);
+                                stashBytes += data.Length;
+                            }
                             Release(cycle);
                             continue;
                         }
@@ -226,11 +253,20 @@ namespace DepotDownloader
                 int i = ready.Dequeue();
                 if (!pending.Remove(i)) continue;
                 var b = targets[i];
-                if (stash.Remove(i, out var saved))
+                bool fromDisk = diskStash.Remove(i);
+                if (fromDisk || moves[i].Source == -1)
+                {
+                    WriteBlock(b, durable.Read(b));
+                    if (fromDisk)
+                    {
+                        var key = DiskKey(b);
+                        if (--diskUsers[key] == 0) { diskUsers.Remove(key); durable.ReleaseNew(b); }
+                    }
+                }
+                else if (stash.Remove(i, out var saved))
                 {
                     stashBytes -= saved.Length;
-                    f.Position = b.Offset;
-                    f.Write(saved);
+                    WriteBlock(b, saved);
                 }
                 else
                 {
@@ -241,7 +277,7 @@ namespace DepotDownloader
                         f.Position = moves[i].Source;
                         f.ReadExactly(bytes);
                         if (!SHA1.HashData(bytes).AsSpan().SequenceEqual(b.Hash)) missing.Add(i);
-                        else { f.Position = b.Offset; f.Write(bytes); }
+                        else WriteBlock(b, bytes);
                     }
                     finally { ArrayPool<byte>.Shared.Return(data); }
                 }

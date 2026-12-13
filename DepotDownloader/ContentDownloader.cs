@@ -813,7 +813,7 @@ namespace DepotDownloader
 
             foreach (var depotFileData in depotsToDownload)
             {
-                await DownloadSteam3AsyncDepotFiles(cts, downloadCounter, depotFileData, allFileNamesAllDepots);
+                await DownloadSteam3AsyncDepotFiles(cts, downloadCounter, depotFileData, allFileNamesAllDepots, durableStash);
             }
             durableStash?.Complete();
 
@@ -1054,7 +1054,7 @@ namespace DepotDownloader
         }
 
         private static async Task DownloadSteam3AsyncDepotFiles(CancellationTokenSource cts,
-            GlobalDownloadCounter downloadCounter, DepotFilesData depotFilesData, HashSet<string> allFileNamesAllDepots)
+            GlobalDownloadCounter downloadCounter, DepotFilesData depotFilesData, HashSet<string> allFileNamesAllDepots, DurableStash durableStash)
         {
             var depot = depotFilesData.depotDownloadInfo;
             var depotCounter = depotFilesData.depotCounter;
@@ -1094,10 +1094,16 @@ namespace DepotDownloader
                 CancellationToken = cts.Token
             };
 
-            await Parallel.ForEachAsync(files, parallelOptions, async (file, cancellationToken) =>
+            // Share one bounded cache across all files; serialize local mutation, keep CDN concurrency.
+            var localOptions = durableStash == null ? parallelOptions : new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 1,
+                CancellationToken = cts.Token
+            };
+            await Parallel.ForEachAsync(files, localOptions, async (file, cancellationToken) =>
             {
                 await Task.Yield();
-                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile);
+                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile, durableStash);
             });
 
             await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
@@ -1165,7 +1171,7 @@ namespace DepotDownloader
             GlobalDownloadCounter downloadCounter,
             DepotFilesData depotFilesData,
             DepotManifest.FileData file,
-            ConcurrentQueue<(FileStreamData, DepotManifest.FileData, DepotManifest.ChunkData)> networkChunkQueue, CrossFileIndex crossFile)
+            ConcurrentQueue<(FileStreamData, DepotManifest.FileData, DepotManifest.ChunkData)> networkChunkQueue, CrossFileIndex crossFile, DurableStash durableStash)
         {
             cts.Token.ThrowIfCancellationRequested();
 
@@ -1201,7 +1207,7 @@ namespace DepotDownloader
                 var target = chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
                 var previous = oldManifestFile == null ? [] : oldManifestFile.Chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
                 using var stream = File.Open(fileFinalPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                var missing = LowSpacePatch.Prepare(stream, checked((long)file.TotalSize), target, previous, cts.Token);
+                var missing = LowSpacePatch.Prepare(stream, checked((long)file.TotalSize), target, previous, cts.Token, durableStash);
                 if (crossFile != null)
                 {
                     var unresolved = new List<int>();
