@@ -1,4 +1,4 @@
-# SteamPatch V0.21 (experimental lab edition)
+# SteamPatch V0.22 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -188,6 +188,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - New --live-preflight APP and launcher option 4 inspect an existing Steam installation without writing files. Requires Steam client processes absent at both boundaries, unique non-overlapping installation, protected ACF bytes, strict installed depot IDs, supported public branch/state, completed download/staging counters, no target staging or local recovery entries, and unchanged ACF bytes. Reports volume free bytes and allocation unit. Explicitly reports MutationAuthorized=false.
 - Actual installed Stick Fight app 674940: active client denied, graceful shutdown accepted, two depots and build 24952802 verified, ACF SHA256 unchanged, client restarted. Initial overly strict zero-counter policy rejected a completed real installation; fixed to accept matching historical completed counters. This is a read-only observation, not exclusive Steam lifecycle ownership, payload validation, or live update permission. It does not guarantee no arbitrary game process or future Steam restart.
 - V0.20 exact Windows/Linux CI succeeded. The separate commercial-game repair fixture remains damaged only in the disposable copy and has no verified authenticated handoff. Account approval still required.
+
+## V0.22 exclusive read probes for live readiness
+- Windows-only live preflight holds the original ACF open read-only with FileShare.None for the bounded inspection. LiveUseProbe enumerates at most 250,000 entries, rejects unsafe paths and hard links, probes every file with an exclusive read handle, and checks Steam client absence at the start, every 128 entries, and end. No writes or directory creation. Handles are released individually; this is not persistent ownership of all game files or a guarantee against future client restart. Unsupported platforms fail closed.
+- Actual Stick Fight installation: 458 files, 12 directories, 398,546,365 bytes, matching original ACF digest and two installed depots. Steam was gracefully stopped after checking observed active games and download staging, then restarted. Read-only readiness accepted; MutationAuthorized=false.
+- Local Windows suite 2013 PASS, 5 new cases: inventory, busy file rejection, bounded traversal, simulated client restart checkpoint rejection, and preserved bytes/handle cleanup. Prior V0.21 exact Windows/Linux CI passed. Commercial account repair remains pending user QR approval. No live update authorization.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

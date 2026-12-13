@@ -69,7 +69,13 @@ namespace DepotDownloader
             if (inventory.Any(g => !ReferenceEquals(g, game) && Directory.Exists(g.Directory) && Overlap(root, Canonical(g.Directory))))
                 throw new InvalidDataException("Another Steam installation overlaps this directory.");
             string acf = Path.Combine(apps, $"appmanifest_{app}.acf");
-            byte[] original = HandoffCommit.ReadProtected(acf);
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Live readiness file-use check requires Windows.");
+            LowSpacePatch.GuardMetadata(acf);
+            using var acfLock = File.Open(acf, FileMode.Open, FileAccess.Read, FileShare.None);
+            LowSpacePatch.RequireSingleLink(acfLock);
+            if (acfLock.Length > 4 * 1024 * 1024) throw new InvalidDataException("ACF exceeds supported size.");
+            byte[] original = new byte[checked((int)acfLock.Length)];
+            acfLock.ReadExactly(original);
             var state = new KeyValue();
             using (var input = new MemoryStream(original, false))
                 if (!state.ReadAsText(input)) throw new InvalidDataException("Invalid Steam ACF.");
@@ -102,8 +108,10 @@ namespace DepotDownloader
                 DenyEntry(Path.Combine(apps, parent, app.ToString()));
             foreach (string name in new[] { ".DepotDownloader", ".steampatch-lab", ".steampatch-lock" })
                 DenyEntry(Path.Combine(root, name));
+            var probe = LiveUseProbe.Inspect(root, RequireIdle);
             var volume = DiskBudget.Query(root);
-            if (!HandoffCommit.ReadProtected(acf).AsSpan().SequenceEqual(original))
+            acfLock.Position = 0;
+            if (acfLock.Length != original.Length || !SHA256.HashData(acfLock).AsSpan().SequenceEqual(SHA256.HashData(original)))
                 throw new InvalidDataException("Steam ACF changed during inspection.");
             RequireIdle();
             Console.WriteLine("STEAMPATCH_LIVE_PREFLIGHT " + JsonSerializer.Serialize(new
@@ -115,6 +123,9 @@ namespace DepotDownloader
                 Depots = depots.OrderBy(d => d.Key).Select(d => new { DepotId = d.Key, ManifestId = d.Value.ToString() }).ToArray(),
                 FreeBytes = volume.FreeBytes,
                 AllocationUnit = volume.AllocationUnit,
+                ProbedFiles = probe.Files,
+                ProbedDirectories = probe.Directories,
+                ProbedBytes = probe.Bytes,
                 ReadOnly = true,
                 MutationAuthorized = false
             }));

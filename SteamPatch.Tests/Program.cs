@@ -1060,6 +1060,40 @@ try
     await LoopbackRecovery.Run(root,true);passed++;
     Console.WriteLine("TRANSFER_RETRY_NETWORK_PASS 4 cases");
 
+    if(OperatingSystem.IsWindows())
+    {
+        string useRoot=Path.Combine(root,"live-use-probe");Directory.CreateDirectory(useRoot);
+        string sub=Path.Combine(useRoot,"sub");Directory.CreateDirectory(sub);
+        string first=Path.Combine(useRoot,"a.bin"),second=Path.Combine(sub,"b.bin");
+        byte[] firstBytes=Bytes(4096),secondBytes=Bytes(8192);
+        File.WriteAllBytes(first,firstBytes);File.WriteAllBytes(second,secondBytes);
+        int checkpoints=0;
+        var observed=LiveUseProbe.Inspect(useRoot,()=>checkpoints++);
+        Check(observed.Files==2&&observed.Directories==2&&observed.Bytes==12288&&checkpoints==2,"read-only use probe inventory");passed++;
+        using(var busy=File.Open(second,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            bool denied=false;try{LiveUseProbe.Inspect(useRoot,()=>{});}catch(IOException){denied=true;}
+            Check(denied,"existing reader excludes exclusive file probe");passed++;
+        }
+        bool capDenied=false;try{LiveUseProbe.Inspect(useRoot,()=>{},1);}catch(InvalidDataException){capDenied=true;}
+        Check(capDenied,"bounded file-use inventory");passed++;
+        int lifecycleChecks=0;
+        bool interrupted=false;
+        try{LiveUseProbe.Inspect(useRoot,()=>{if(++lifecycleChecks==2)throw new InvalidDataException("Simulated client restart");});}
+        catch(InvalidDataException){interrupted=true;}
+        Check(interrupted&&lifecycleChecks==2,"client lifecycle checkpoint denial");passed++;
+        using(var exclusive=File.Open(second,FileMode.Open,FileAccess.Read,FileShare.None))
+            Check(exclusive.Length==8192,"no leaked probe handles");
+        Check(File.ReadAllBytes(first).SequenceEqual(firstBytes)&&File.ReadAllBytes(second).SequenceEqual(secondBytes),"probe preserved bytes");passed++;
+        Console.WriteLine("LIVE_USE_PROBE_PASS 5 cases");
+    }
+    else
+    {
+        bool denied=false;try{LiveUseProbe.Inspect(root,()=>{});}catch(PlatformNotSupportedException){denied=true;}
+        Check(denied,"unsupported live file-use probe platform denied");passed++;
+        Console.WriteLine("LIVE_USE_PROBE_PLATFORM_DENIAL_PASS");
+    }
+
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }
