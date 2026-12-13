@@ -56,5 +56,37 @@ try{
     if($lines.Count -ne 1){throw 'Plan record missing'}
     $p=$lines[0].Substring(16)|ConvertFrom-Json
     if($p.DownloadUpperBytes -ne 0 -or (Get-Content $acf -Raw) -notmatch ('"manifest"\s+"'+$p.Depots[0].ManifestId+'"')){throw 'Post update mismatch'}
+    $audit=@('--lab-verify-handoff',$lab,'228980',$hash)
+    function AllHashes {
+        @(Get-ChildItem -LiteralPath $lab -File -Recurse -Force | Get-FileHash -Algorithm SHA256 | Sort-Object Path)
+    }
+    $allBefore=AllHashes
+    $o=Invoke-Engine $audit
+    if($o -notmatch 'LAB_AUDIT_PASS' -or $o -notmatch '"Bytes":25781643'){throw 'Audit result mismatch'}
+    if(Compare-Object $allBefore (AllHashes) -Property Path,Hash){throw 'Audit mutated lab'}
+    $o=Invoke-Engine @('--lab-verify-handoff',$lab,'228980',('0'*64)) 1
+    $target=Get-ChildItem -LiteralPath $lab -File -Recurse | Where-Object {$_.FullName -notlike "$lab\.DepotDownloader\*" -and $_.Name -notlike '.steampatch-*' -and $_.Length -gt 0} | Select-Object -First 1
+    $stream=[IO.File]::Open($target.FullName,'Open','ReadWrite','None')
+    try{$first=$stream.ReadByte();$stream.Position=0;$stream.WriteByte([byte]($first -bxor 255));$stream.Flush($true)}finally{$stream.Dispose()}
+    $bad=AllHashes
+    $o=Invoke-Engine $audit 1
+    if($o -notmatch 'Audit payload mismatch' -or (Compare-Object $bad (AllHashes) -Property Path,Hash)){throw 'Audit damage denial mismatch'}
+    $stream=[IO.File]::Open($target.FullName,'Open','ReadWrite','None')
+    try{$stream.WriteByte([byte]$first);$stream.Flush($true)}finally{$stream.Dispose()}
+    $manifest=Join-Path $lab ('.DepotDownloader\228989_'+$p.Depots[0].ManifestId+'.manifest.sha')
+    $sidecar=[IO.File]::ReadAllBytes($manifest)
+    [IO.File]::WriteAllBytes($manifest,[byte[]]::new(20))
+    $o=Invoke-Engine $audit 1
+    if($o -notmatch 'Cached manifest checksum or size invalid'){throw 'Sidecar denial missing'}
+    [IO.File]::WriteAllBytes($manifest,$sidecar)
+    $pending=Join-Path $lab '.DepotDownloader\pending-228989.json'
+    [IO.File]::WriteAllText($pending,'{}')
+    $o=Invoke-Engine $audit 1
+    if($o -notmatch 'Pending transaction'){throw 'Pending denial missing'}
+    Remove-Item -LiteralPath $pending
+    if(Compare-Object $allBefore (AllHashes) -Property Path,Hash){throw 'Restored fixture differs'}
+    $o=Invoke-Engine $audit
+    if($o -notmatch 'LAB_AUDIT_PASS'){throw 'Restored audit mismatch'}
+    Write-Output 'OFFLINE_HANDOFF_AUDIT_ACCEPTANCE_PASS positive=2 denied=4'
     Write-Output 'INTEGRATED_HISTORICAL_CURRENT_PASS'
 }finally{Set-Location $original;Remove-Item -LiteralPath $lab -Recurse -Force}

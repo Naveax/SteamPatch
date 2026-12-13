@@ -21,6 +21,12 @@ namespace DepotDownloader
 
         static async Task<int> Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--lab-verify-handoff")
+            {
+                if (args.Length != 4 || !uint.TryParse(args[2], out var auditApp) || auditApp == 0) return 1;
+                try { return LabAudit.Verify(args[1], auditApp, args[3]); }
+                catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--prepare-installed-copy")
             {
                 if (args.Length != 3 || !uint.TryParse(args[1], out var copyApp) || copyApp == 0) return 1;

@@ -1,4 +1,4 @@
-# SteamPatch V0.19 (experimental lab edition)
+# SteamPatch V0.20 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -178,6 +178,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Added tests/Invoke-AccountAcceptance.ps1 for the separately prepared Stick Fight: The Game app 674940 lab, with a controlled one-byte probe in the copied executable, original source hash check, two exact installed depots, ephemeral QR authentication and post-handoff receipt checks. It is a local acceptance utility, not a generic live-library updater. PreflightOnly checks the fixture without authentication. No raw QR, password, login token or console transcript is stored by the wrapper.
 - On NAVEAX the actual commercial copy contained 458 files / 398,546,365 bytes. Copy and preflight passed, the local visible QR test console was opened, and account approval is still required. No authenticated acceptance is claimed. The original executable hash was verified unchanged after fixture damage.
 - The first running wrapper used a Windows PowerShell 5.1 File.Replace overload with a null backup path; a separate status-write test exposed the incompatibility. The source now uses a unique real backup path and the replacement test passed. The initial running process may still fail to publish its terminal status; inspect actual copied ACF, backup, pending records and executable hashes rather than relying on a stale AccountSessionStarted record.
+
+## V0.20 independent offline handoff audit
+- New --lab-verify-handoff LAB APP ORIGINAL_ACF_SHA256 command checks a completed isolated lab without modifying any files or authenticating to Steam. Requires an existing exclusive cooperative lock, original backup digest, exact prior/current depot membership, completed ACF counters and build, matching local depot config, protected manifest SHA1 sidecars, non-overlapping payload paths and full file SHA1. Rechecks metadata bytes and absence of pending records. Local cached manifests and sidecars are not fresh authenticated Steam metadata; the audit is not an atomic snapshot, client launch acceptance or live-library safety proof.
+- Integrated actual public CDN acceptance passed, including two positive audits and four denials (wrong backup digest, modified payload, modified cached manifest checksum, pending journal). File hashes and inventory unchanged by successful and rejected audit, restored fixture accepted. Verified 5 files / 25,781,643 bytes.
+- V0.19 account acceptance fixture CI passed. Actual Stick Fight QR session exited without verified repair or handoff; existing disposable copy and corrected local launcher retained. Commercial-game acceptance is still pending account-holder approval. No live game writes.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
