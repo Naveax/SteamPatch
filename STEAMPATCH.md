@@ -1,4 +1,4 @@
-# SteamPatch V0.8 (experimental lab edition)
+# SteamPatch V0.9 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -92,6 +92,14 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Low-space CDN chunk retry loop now stops after eight attempts rather than retrying indefinitely; exact network failure injection is still pending. The shared 8 MiB persistent disk cache and serialized local preparation from V0.7 are unchanged.
 - Windows offline regression suite: 1688 cases, including 212 new resource budget tests (200 randomized invariants). Real public CDN acceptance with 64 MiB budget requested eight workers and selected six, estimated active transfer bytes 67,108,864; default 256 MiB selected eight workers with estimated active transfer bytes 83,886,080. Install, repair, zero-download validation and lab ACF handoff passed.
 - V0.7 exact Windows/Linux CI passed. No 100-300 GiB dense fixture or actual process memory bound was established in this slice. Live Steam write mode remains disabled.
+
+## V0.9 bounded file-handle lifetime and large-offset acceptance
+- Low-space preparation runs in batches of at most 16 files; CDN writes are scoped per chunk with a cancellable per-file gate, exclusive single-link handle, exact target-length and range checks, and flush before close. Batch-owned gates are released after the workers join even on failure. This reduces retained handles and queue scope; the number of queued chunks within one batch and total process memory are not hard-capped.
+- Cross-file donor lookup compares canonical target paths, rejects malformed chunks, limits candidates per hash to 32 and checks source handles for hardlinks. The original TOCTOU limitations remain.
+- Windows offline regression suite: 1737 cases, 49 additional cases including 40 files and 480 concurrent writes, six peak write handles, zero outstanding handles, size/bounds and cancellation denial, and malformed source blocks. The public CDN acceptance (69 chunks, eight files) used two peak write handles and zero after completion. Repair and no-op also passed.
+- Actual NTFS sparse offset probe: 500 GiB and 1 TiB logical lengths; beginning, beyond 4 GiB and end positions validated by SHA-1, four unique 1 MiB extents allocated in total. This is an addressing test, not a full-image scan or physical 1 TiB allocation.
+- The dense test harness now supports --physical-100g (25,600 blocks of 4 MiB, 512 changed blocks). Full acceptance requires completion of both planning and final verification; this is not a live commercial game or actual CDN throughput benchmark.
+- V0.8 exact Windows/Linux CI passed. Live Steam write mode and production release remain blocked.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

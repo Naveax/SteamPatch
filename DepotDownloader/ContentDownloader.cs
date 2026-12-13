@@ -1086,9 +1086,10 @@ namespace DepotDownloader
             CrossFileIndex crossFile = null;
             if (Config.LowSpace && depotFilesData.previousManifest != null)
             {
-                var protectedNames = allFileNamesAllDepots.ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                var protectedNames = allFileNamesAllDepots.Select(n => Path.GetFullPath(Path.Combine(depot.InstallDir, n)))
+                    .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
                 crossFile = new CrossFileIndex(depot.InstallDir, depotFilesData.previousManifest.Files
-                    .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && !protectedNames.Contains(f.FileName))
+                    .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget) && !protectedNames.Contains(Path.GetFullPath(Path.Combine(depot.InstallDir, f.FileName))))
                     .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
                         new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))));
             }
@@ -1104,19 +1105,47 @@ namespace DepotDownloader
                 MaxDegreeOfParallelism = 1,
                 CancellationToken = cts.Token
             };
-            await Parallel.ForEachAsync(files, localOptions, async (file, cancellationToken) =>
+            if (Config.LowSpace)
             {
-                await Task.Yield();
-                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile, durableStash);
-            });
-
-            await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
+                const int batchFiles = 16;
+                var writer = new ScopedChunkWriter();
+                int peakQueued = 0;
+                foreach (var batch in files.Chunk(batchFiles))
+                {
+                    try
+                    {
+                        foreach (var file in batch)
+                            DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile, durableStash);
+                        peakQueued = Math.Max(peakQueued, networkChunkQueue.Count);
+                        await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
+                        {
+                            await DownloadSteam3AsyncDepotFileChunk(cts, downloadCounter, depotFilesData,
+                                q.fileData, q.fileStreamData, q.chunk, writer);
+                        });
+                    }
+                    finally
+                    {
+                        foreach (var data in networkChunkQueue.Select(q => q.fileStreamData).Distinct())
+                            data.fileLock.Dispose();
+                        networkChunkQueue.Clear();
+                    }
+                }
+                Console.WriteLine("STEAMPATCH_IO " + System.Text.Json.JsonSerializer.Serialize(new
+                { BatchFiles = batchFiles, PeakQueuedChunks = peakQueued, PeakWriteHandles = writer.Peak, ActiveWriteHandles = writer.Active }));
+            }
+            else
             {
-                await DownloadSteam3AsyncDepotFileChunk(
-                    cts, downloadCounter, depotFilesData,
-                    q.fileData, q.fileStreamData, q.chunk
-                );
-            });
+                await Parallel.ForEachAsync(files, localOptions, async (file, cancellationToken) =>
+                {
+                    await Task.Yield();
+                    DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile, durableStash);
+                });
+                await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
+                {
+                    await DownloadSteam3AsyncDepotFileChunk(cts, downloadCounter, depotFilesData,
+                        q.fileData, q.fileStreamData, q.chunk);
+                });
+            }
 
             // Verify the complete target before recording a successful depot.
             if (Config.LowSpace)
@@ -1210,6 +1239,7 @@ namespace DepotDownloader
                 var chunks = file.Chunks.OrderBy(c => c.Offset).ToArray();
                 var target = chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
                 var previous = oldManifestFile == null ? [] : oldManifestFile.Chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
+                LowSpacePatch.GuardPath(depot.InstallDir, file.FileName);
                 using var stream = File.Open(fileFinalPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 var missing = LowSpacePatch.Prepare(stream, checked((long)file.TotalSize), target, previous, cts.Token, durableStash);
                 if (crossFile != null)
@@ -1391,6 +1421,7 @@ namespace DepotDownloader
                 PlatformUtilities.SetExecutable(fileFinalPath, false);
             }
 
+            if (neededChunks.Count == 0) return;
             var fileStreamData = new FileStreamData
             {
                 fileStream = null,
@@ -1410,7 +1441,7 @@ namespace DepotDownloader
             DepotFilesData depotFilesData,
             DepotManifest.FileData file,
             FileStreamData fileStreamData,
-            DepotManifest.ChunkData chunk)
+            DepotManifest.ChunkData chunk, ScopedChunkWriter scopedWriter = null)
         {
             cts.Token.ThrowIfCancellationRequested();
 
@@ -1512,25 +1543,31 @@ namespace DepotDownloader
                     !System.Security.Cryptography.SHA1.HashData(chunkBuffer.AsSpan(0, written)).AsSpan().SequenceEqual(chunk.ChunkID)))
                     throw new ContentDownloaderException("Low-space downloaded chunk hash or length mismatch.");
 
-                try
+                if (scopedWriter != null)
                 {
-                    await fileStreamData.fileLock.WaitAsync().ConfigureAwait(false);
-
-                    if (fileStreamData.fileStream == null)
+                    await scopedWriter.WriteAsync(depot.InstallDir, file.FileName, checked((long)file.TotalSize),
+                        checked((long)chunk.Offset), chunkBuffer.AsMemory(0, written), fileStreamData.fileLock, cts.Token);
+                }
+                else
+                    try
                     {
-                        var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
-                        if (Config.LowSpace) LowSpacePatch.GuardPath(depot.InstallDir, file.FileName);
-                        fileStreamData.fileStream = File.Open(fileFinalPath, FileMode.Open);
-                        if (Config.LowSpace) LowSpacePatch.RequireSingleLink(fileStreamData.fileStream);
-                    }
+                        await fileStreamData.fileLock.WaitAsync().ConfigureAwait(false);
 
-                    fileStreamData.fileStream.Seek((long)chunk.Offset, SeekOrigin.Begin);
-                    await fileStreamData.fileStream.WriteAsync(chunkBuffer.AsMemory(0, written), cts.Token);
-                }
-                finally
-                {
-                    fileStreamData.fileLock.Release();
-                }
+                        if (fileStreamData.fileStream == null)
+                        {
+                            var fileFinalPath = Path.Combine(depot.InstallDir, file.FileName);
+                            if (Config.LowSpace) LowSpacePatch.GuardPath(depot.InstallDir, file.FileName);
+                            fileStreamData.fileStream = File.Open(fileFinalPath, FileMode.Open);
+                            if (Config.LowSpace) LowSpacePatch.RequireSingleLink(fileStreamData.fileStream);
+                        }
+
+                        fileStreamData.fileStream.Seek((long)chunk.Offset, SeekOrigin.Begin);
+                        await fileStreamData.fileStream.WriteAsync(chunkBuffer.AsMemory(0, written), cts.Token);
+                    }
+                    finally
+                    {
+                        fileStreamData.fileLock.Release();
+                    }
             }
             finally
             {
@@ -1538,7 +1575,7 @@ namespace DepotDownloader
             }
 
             var remainingChunks = Interlocked.Decrement(ref fileStreamData.chunksToDownload);
-            if (remainingChunks == 0)
+            if (remainingChunks == 0 && scopedWriter == null)
             {
                 if (Config.LowSpace) fileStreamData.fileStream?.Flush(true);
                 fileStreamData.fileStream?.Dispose();

@@ -21,14 +21,17 @@ namespace DepotDownloader
             {
                 LowSpacePatch.GuardPath(root, source.Name);
                 if (!File.Exists(Path.Combine(root, source.Name))) continue;
+                if (source.Block.Offset < 0 || source.Block.Length <= 0 || source.Block.Length > LowSpacePatch.MaxBlockBytes ||
+                    source.Block.Hash == null || source.Block.Hash.Length != 20 || source.Block.Offset > long.MaxValue - source.Block.Length) continue;
                 var hash = Convert.ToHexString(source.Block.Hash);
                 if (!entries.TryGetValue(hash, out var matches)) entries[hash] = matches = new();
-                matches.Add(source);
+                if (matches.Count < 32) matches.Add(source);
             }
         }
 
         internal byte[] TryRead(LowSpacePatch.Block target)
         {
+            if (target.Length <= 0 || target.Length > LowSpacePatch.MaxBlockBytes || target.Hash == null || target.Hash.Length != 20) return null;
             if (!entries.TryGetValue(Convert.ToHexString(target.Hash), out var matches)) return null;
             foreach (var source in matches)
             {
@@ -37,6 +40,7 @@ namespace DepotDownloader
                 {
                     LowSpacePatch.GuardPath(root, source.Name);
                     using var stream = File.Open(Path.Combine(root, source.Name), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    LowSpacePatch.RequireSingleLink(stream);
                     if (source.Block.Offset < 0 || source.Block.Offset > stream.Length ||
                         target.Length > stream.Length - source.Block.Offset) continue;
                     var data = new byte[target.Length];

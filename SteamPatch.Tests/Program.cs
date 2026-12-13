@@ -1,6 +1,32 @@
 using System.Security.Cryptography;
 using DepotDownloader;
 
+if (args.Length == 2 && args[0] == "--sparse-offset-probe")
+{
+    const long gib=1024L*1024*1024;
+    const int block=1024*1024;
+    var path=Path.GetFullPath(args[1]);var dir=Path.GetDirectoryName(path);var name=Path.GetFileName(path);
+    if((File.GetAttributes(path)&FileAttributes.SparseFile)==0)throw new Exception("Sparse flag required before length allocation");
+    var writer=new ScopedChunkWriter();using var gate=new SemaphoreSlim(1);
+    var data=new byte[block];new Random(2901).NextBytes(data);
+    var hash=SHA1.HashData(data);
+    foreach(long length in new[]{500*gib,1024*gib})
+    {
+        using(var f=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){f.SetLength(length);f.Flush(true);}
+        var offsets=new[]{0L,4*gib+block,length-block};
+        foreach(long offset in offsets)
+            await writer.WriteAsync(dir,name,length,offset,data,gate,default);
+        using(var f=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            if(f.Length!=length)throw new Exception("64-bit length mismatch");
+            foreach(long offset in offsets)
+                if(!LowSpacePatch.Matches(f,new(offset,block,hash),offset))throw new Exception("64-bit offset verification failed");
+        }
+        if(writer.Active!=0)throw new Exception("Leaked sparse handle");
+        Console.WriteLine($"SPARSE_OFFSET_PASS length={length} verifiedOffsets={offsets.Length} writtenBytes={(long)offsets.Length*block} peakHandles={writer.Peak}");
+    }
+    return;
+}
 if (args.Length == 2 && args[0] == "--large-sparse")
 {
     const int block = 4 * 1024 * 1024;
@@ -66,10 +92,10 @@ if(args.Length==2 && (args[0]=="--cross-benchmark" || args[0]=="--cross-benchmar
     Console.WriteLine($"CROSS_BENCH_PASS baselineNetworkBytes={baselineMissing} globalNetworkBytes={missing} movedBytes={result.MovedBytes} cycles={result.Cycles} peakStash={result.PeakStash} peakDurable={result.PeakDurableBytes} moveSeconds={moveSeconds:F3} verifiedSeconds={watch.Elapsed.TotalSeconds:F3} peakWorkingSet={System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64}");
     return;
 }
-if (args.Length == 2 && args[0] == "--physical-50g")
+if (args.Length == 2 && (args[0] == "--physical-50g" || args[0] == "--physical-100g"))
 {
     const int size=4*1024*1024;
-    const int count=12800;
+    int count=args[0]=="--physical-100g"?25600:12800;
     const int changeCount=512;
     long length=(long)size*count;
     var timer=System.Diagnostics.Stopwatch.StartNew();
@@ -79,20 +105,20 @@ if (args.Length == 2 && args[0] == "--physical-50g")
     for(int i=0;i<count;i++)f.Write(block);
     f.Flush(true);
     if((File.GetAttributes(args[1]) & (FileAttributes.SparseFile | FileAttributes.Compressed))!=0)throw new Exception("Not a dense fixture");
-    Console.WriteLine($"DENSE50_CREATED bytes={f.Length} seconds={timer.Elapsed.TotalSeconds:F3}");
+    Console.WriteLine($"DENSE_CREATED bytes={f.Length} seconds={timer.Elapsed.TotalSeconds:F3}");
     var original=Enumerable.Range(0,count).Select(i=>new LowSpacePatch.Block((long)i*size,size,digest)).ToArray();
     var target=original.ToArray();
-    var expected=Enumerable.Range(0,changeCount).Select(i=>i*25).ToArray();
+    var expected=Enumerable.Range(0,changeCount).Select(i=>i*(count/changeCount)).ToArray();
     foreach(int i in expected){new Random(9000+i).NextBytes(block);target[i]=target[i] with{Hash=SHA1.HashData(block)};}
     timer.Restart();
     var missing=LowSpacePatch.Prepare(f,length,target,original,default);
     if(!missing.SequenceEqual(expected))throw new Exception("Dense50 plan mismatch");
-    Console.WriteLine($"DENSE50_PLANNED chunks={missing.Count} bytes={(long)missing.Count*size} seconds={timer.Elapsed.TotalSeconds:F3}");
+    Console.WriteLine($"DENSE_PLANNED chunks={missing.Count} bytes={(long)missing.Count*size} seconds={timer.Elapsed.TotalSeconds:F3}");
     foreach(int i in missing){new Random(9000+i).NextBytes(block);f.Position=target[i].Offset;f.Write(block);}
     f.Flush(true);
     if(LowSpacePatch.Prepare(f,length,target,[],default).Count!=0 || f.Length!=length)throw new Exception("Dense50 full revalidation");
     var proc=System.Diagnostics.Process.GetCurrentProcess();
-    Console.WriteLine($"DENSE50_PASS bytes={length} changed={(long)size*changeCount} seconds={timer.Elapsed.TotalSeconds:F3} peakWorkingSet={proc.PeakWorkingSet64} cpuSeconds={proc.TotalProcessorTime.TotalSeconds:F3}");
+    Console.WriteLine($"DENSE_PASS bytes={length} changed={(long)size*changeCount} seconds={timer.Elapsed.TotalSeconds:F3} peakWorkingSet={proc.PeakWorkingSet64} cpuSeconds={proc.TotalProcessorTime.TotalSeconds:F3}");
     return;
 }
 if (args.Length == 2 && args[0] == "--physical-10g")
@@ -313,6 +339,11 @@ try
     File.WriteAllBytes(Path.Combine(root,"old-source.bin"),b);
     Check(index.TryRead(sourceBlock)==null,"corrupt cross-file source rejected"); passed++;
     Check(index.TryRead(new(0,b.Length,SHA1.HashData(b)))==null,"unknown cross-file source"); passed++;
+    var invalidIndex=new CrossFileIndex(root,[new("old-source.bin",new(-1,a.Length,sourceBlock.Hash)),
+        new("old-source.bin",new(0,0,sourceBlock.Hash)),new("old-source.bin",new(0,a.Length,null)),
+        new("old-source.bin",new(long.MaxValue,a.Length,sourceBlock.Hash))]);
+    Check(invalidIndex.TryRead(sourceBlock)==null,"malformed donors ignored");passed++;
+    Check(index.TryRead(new(0,0,null))==null,"malformed cross-file target ignored");passed++;
     Check(LowSpacePatch.RequiredGrowth(100,120)==20,"growth"); passed++;
     Check(LowSpacePatch.RequiredGrowth(120,100)==0,"shrink"); passed++;
     Check(LowSpacePatch.RequiredGrowth(100,100,true)==100,"sparse conservative growth"); passed++;
@@ -674,6 +705,53 @@ try
         passed++;
     }
     Console.WriteLine("TRANSFER_BUDGET_PASS 212 cases");
+    var ioLab=Path.Combine(root,"scoped-io");Directory.CreateDirectory(ioLab);
+    var ioWriter=new ScopedChunkWriter();
+    const int ioFiles=40, ioChunks=12, ioSize=4096;
+    var ioGates=Enumerable.Range(0,ioFiles).Select(_=>new SemaphoreSlim(1)).ToArray();
+    var ioPayload=Enumerable.Range(0,ioFiles).Select(_=>Enumerable.Range(0,ioChunks).Select(_=>Bytes(ioSize)).ToArray()).ToArray();
+    try
+    {
+        for(int i=0;i<ioFiles;i++)File.WriteAllBytes(Path.Combine(ioLab,$"f{i}.bin"),new byte[ioChunks*ioSize]);
+        var jobs=Enumerable.Range(0,ioFiles).SelectMany(i=>Enumerable.Range(0,ioChunks).Select(j=>(i,j))).OrderBy(_=>rng.Next()).ToArray();
+        await Parallel.ForEachAsync(jobs,new ParallelOptions{MaxDegreeOfParallelism=6},async (job,ct)=>{
+            await ioWriter.WriteAsync(ioLab,$"f{job.i}.bin",ioChunks*ioSize,job.j*ioSize,ioPayload[job.i][job.j],ioGates[job.i],ct);
+        });
+        Check(ioWriter.Active==0&&ioWriter.Peak>=1&&ioWriter.Peak<=6,"bounded scoped handles");passed++;
+        for(int i=0;i<ioFiles;i++)
+        {
+            Check(File.ReadAllBytes(Path.Combine(ioLab,$"f{i}.bin")).SequenceEqual(ioPayload[i].SelectMany(x=>x)),"concurrent exact bytes");
+            using var probe=File.Open(Path.Combine(ioLab,$"f{i}.bin"),FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            Check(probe.Length==ioChunks*ioSize,"exclusive reopen after scoped writes");passed++;
+        }
+        var snapshot=File.ReadAllBytes(Path.Combine(ioLab,"f0.bin"));
+        foreach(long offset in new long[]{-1,ioChunks*ioSize-1,long.MaxValue})
+        {
+            bool denied=false;
+            try{await ioWriter.WriteAsync(ioLab,"f0.bin",ioChunks*ioSize,offset,new byte[4],ioGates[0],default);}
+            catch(InvalidDataException){denied=true;}
+            Check(denied,"bounds rejection");passed++;
+        }
+        bool sizeDenied=false;
+        try{await ioWriter.WriteAsync(ioLab,"f0.bin",ioChunks*ioSize+1,0,new byte[4],ioGates[0],default);}
+        catch(InvalidDataException){sizeDenied=true;}
+        Check(sizeDenied&&ioWriter.Active==0&&ioGates[0].CurrentCount==1,"size failure releases handle and gate");passed++;
+        using(var cancelIo=new CancellationTokenSource())
+        {
+            await ioGates[0].WaitAsync();
+            try
+            {
+                var pendingIo=ioWriter.WriteAsync(ioLab,"f0.bin",ioChunks*ioSize,0,new byte[4],ioGates[0],cancelIo.Token);
+                cancelIo.Cancel();bool cancelled=false;
+                try{await pendingIo;}catch(OperationCanceledException){cancelled=true;}
+                Check(cancelled&&ioGates[0].CurrentCount==0,"cancel while waiting does not release foreign gate");passed++;
+            }
+            finally{ioGates[0].Release();}
+        }
+        Check(File.ReadAllBytes(Path.Combine(ioLab,"f0.bin")).SequenceEqual(snapshot),"rejected writes preserve bytes");passed++;
+        Console.WriteLine($"SCOPED_IO_PASS files={ioFiles} writes={jobs.Length} peakHandles={ioWriter.Peak} activeHandles={ioWriter.Active}");
+    }
+    finally{foreach(var gate in ioGates)gate.Dispose();}
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

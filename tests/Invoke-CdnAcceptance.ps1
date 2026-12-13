@@ -39,6 +39,11 @@ try {
     $budget = $budgetLine[0].Substring(18) | ConvertFrom-Json
     if ($budget.BudgetMiB -ne 64 -or $budget.RequestedWorkers -ne 8 -or $budget.Workers -ne 6 -or $budget.EstimatedActiveBytes -gt 64MB) { throw 'Unexpected low memory budget plan' }
     Write-Output 'CDN_TRANSFER_BUDGET_PASS'
+    $ioLine = @($output -split '\r?\n' | Where-Object { $_ -like 'STEAMPATCH_IO *' })
+    if ($ioLine.Count -ne 1) { throw 'Expected scoped IO record' }
+    $io = $ioLine[0].Substring(14) | ConvertFrom-Json
+    if ($io.BatchFiles -ne 16 -or $io.PeakQueuedChunks -ne 69 -or $io.PeakWriteHandles -lt 1 -or $io.PeakWriteHandles -gt $budget.Workers -or $io.ActiveWriteHandles -ne 0) { throw 'Scoped IO mismatch' }
+    Write-Output 'CDN_SCOPED_IO_PASS'
     $configHash = (Get-FileHash (Join-Path $lab '.DepotDownloader/depot.config') -Algorithm SHA256).Hash
     $plan = Read-Plan
     if ($plan.DownloadUpperBytes -ne 0 -or $plan.GrowthBytes -ne 0 -or $plan.SamePositionBytes -ne 67863136) { throw 'No-op plan mismatch' }
