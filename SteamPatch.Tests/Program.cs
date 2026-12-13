@@ -1,6 +1,51 @@
 using System.Security.Cryptography;
 using DepotDownloader;
 
+if (args.Length == 2 && args[0] == "--disk-full-probe")
+{
+    if(!OperatingSystem.IsLinux())throw new Exception("Linux disposable volume required.");
+    string lab=Path.GetFullPath(args[1]);
+    LowSpacePatch.GuardMetadata(lab);
+    if(!File.Exists(Path.Combine(lab,".steampatch-diskfull-fixture")))throw new Exception("Missing disposable volume marker.");
+    // The CI wrapper creates an independent 128 MiB ext4 image, not the host volume.
+    var vol=DiskBudget.Query(lab);
+    if(vol.FreeBytes>128L*1024*1024 || vol.FreeBytes<16L*1024*1024)
+        throw new Exception("Unexpected disposable filesystem free space.");
+    const int size=8*1024*1024;
+    var data=new byte[size];new Random(15015).NextBytes(data);
+    var block=new LowSpacePatch.Block(0,size,SHA1.HashData(data));
+    var receipt=new PatchReceipt(7,8,9,6);
+    string payload=Path.Combine(lab,"payload.bin"), filler=Path.Combine(lab,"filler.bin");
+    using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){f.SetLength(size);f.Flush(true);}
+    PatchJournal.Begin(lab,receipt);
+    using(var f=File.Open(filler,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+    {
+        byte[] chunk=new byte[1024*1024];new Random(15016).NextBytes(chunk);
+        while(DiskBudget.Query(lab).FreeBytes>3L*1024*1024)
+        {
+            f.Write(chunk);f.Flush(true);
+        }
+    }
+    long remaining=DiskBudget.Query(lab).FreeBytes;
+    if(remaining>=size||remaining<0)throw new Exception("Volume was not constrained.");
+    var writer=new ScopedChunkWriter();using var gate=new SemaphoreSlim(1);
+    bool denied=false;
+    try{await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);}
+    catch(IOException ex) when(ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
+    {denied=true;Console.WriteLine("KERNEL_ENOSPC_OBSERVED "+ex.Message);}
+    if(!denied||writer.Active!=0||gate.CurrentCount!=1||PatchJournal.Read(lab,7,8,9)!=receipt)
+        throw new Exception("Disk-full failure did not preserve recovery state.");
+    File.Delete(filler);
+    await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);
+    using(var f=File.Open(payload,FileMode.Open,FileAccess.Read,FileShare.Read))
+        if(!LowSpacePatch.Matches(f,block,0))throw new Exception("Disk-full recovery verification failed.");
+    PatchJournal.Complete(lab,7,8,9);
+    if(writer.Active!=0 || PatchJournal.Read(lab,7,8,9)!=null)throw new Exception("Disk-full completion failed.");
+    Console.WriteLine($"REAL_ENOSPC_RECOVERY_PASS remainingBefore={remaining} bytes={size}");
+    return;
+}
+
+
 if (args.Length == 2 && args[0] == "--sparse-offset-probe")
 {
     const long gib=1024L*1024*1024;

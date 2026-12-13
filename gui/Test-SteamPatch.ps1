@@ -1,6 +1,7 @@
 param(
-    [ValidateSet('Menu','Plan','Demo','SelfTest')][string]$Action='Menu',
+    [ValidateSet('Menu','Plan','Demo','Rehearsal','Resume','SelfTest')][string]$Action='Menu',
     [uint32]$AppId=0,
+    [string]$LabDirectory,
     [switch]$Anonymous
 )
 $ErrorActionPreference='Stop'
@@ -66,6 +67,32 @@ function Invoke-Demo {
         else{Write-Host "Basarisiz izole test klasoru inceleme icin korundu: $lab"}
     }
 }
+function Invoke-Rehearsal([uint32]$id,[string]$existing) {
+    if($existing){
+        $lab=[IO.Path]::GetFullPath($existing)
+        if(($lab -split '[\\/]') -contains 'steamapps'){throw 'Canli oyun yolu reddedildi.'}
+    } else {
+        if($id -eq 0){throw 'App ID gerekli.'}
+        $lab=Join-Path ([IO.Path]::GetTempPath()) ('SteamPatch-rehearsal-'+[guid]::NewGuid().ToString('N'))
+        & $engine --prepare-installed-copy $id $lab
+        if($LASTEXITCODE -ne 0){throw 'Kucuk oyun kopyasi hazirlanamadi.'}
+    }
+    if(!(Test-Path -LiteralPath (Join-Path $lab '.steampatch-lab') -PathType Leaf)){throw 'Dogrulanmis test kopyasi gerekli.'}
+    $receipt=Get-Content -LiteralPath (Join-Path $lab '.DepotDownloader\copy-receipt.json') -Raw | ConvertFrom-Json
+    if($receipt.AppId -eq 0 -or $receipt.AcfSHA256 -notmatch '^[0-9A-Fa-f]{64}$' -or @($receipt.Depots).Count -eq 0){throw 'Gecersiz kopya kaydi.'}
+    $acf=Join-Path $lab ('.DepotDownloader\appmanifest_'+$receipt.AppId+'.acf')
+    if((Get-FileHash -LiteralPath $acf -Algorithm SHA256).Hash -ne $receipt.AcfSHA256){throw 'Kopya ACF degismis; tamamlanmis veya incelenmesi gereken islem.'}
+    Write-Host "IZOLE KOPYA: $lab"
+    Write-Host 'Steam QR kodunu kendi telefonunuzla onaylayin. Canli oyun klasorune yazilmaz.'
+    $a=@('-app',[string]$receipt.AppId,'-dir',$lab,'-lab-update-current',[string]$receipt.AcfSHA256,'-steam-source',[string]$receipt.AppId,'-qr','-depot')
+    $a+=@($receipt.Depots|ForEach-Object{[string]$_})
+    Push-Location $lab
+    try { & $engine @a; $rc=$LASTEXITCODE } finally { Pop-Location }
+    if($rc -ne 0){throw "Test kopyasi korundu: $lab (kod $rc). Resume ile tekrar deneyin."}
+    Write-Host 'REHEARSAL_PASS: Guncel icerik ve kopya ACF dogrulandi.'
+    Write-Host "Kopya korundu: $lab"
+}
+
 if($Action -eq 'SelfTest'){
     $lab=New-Lab
     try{
@@ -79,18 +106,22 @@ if($Action -eq 'SelfTest'){
     }finally{Remove-Item -LiteralPath $lab -Recurse -Force}
     return
 }
+if($Action -eq 'Rehearsal'){Invoke-Rehearsal $AppId '';return}
+if($Action -eq 'Resume'){if(!$LabDirectory){throw 'LabDirectory gerekli.'};Invoke-Rehearsal 0 $LabDirectory;return}
 if($Action -eq 'Demo'){Invoke-Demo;return}
 if($Action -eq 'Plan'){Invoke-Plan $AppId;return}
 Write-Host 'SteamPatch - deneysel test surumu'
 Write-Host '1) Kurulu oyunu tara (Steam QR girisi; salt okunur)'
 Write-Host '2) Izole gercek CDN guncelleme demosu'
+Write-Host '3) Kucuk kurulu oyunun kopyasini guncelle (QR, en fazla 2 GiB)'
 Write-Host '0) Cikis'
 $choice=Read-Host 'Secim'
 if($choice -eq '2'){Invoke-Demo;return}
-if($choice -ne '1'){return}
+if($choice -notin @('1','3')){return}
 $games=@(Get-Inventory)
 if($games.Count -eq 0){throw 'Kurulu Steam oyunu bulunamadi.'}
 for($i=0;$i -lt $games.Count;$i++){Write-Host ('{0}) {1} [{2}]' -f ($i+1),$games[$i].Name,$games[$i].AppId)}
 $selected=0
 if(![int]::TryParse((Read-Host 'Oyun numarasi'),[ref]$selected) -or $selected -lt 1 -or $selected -gt $games.Count){throw 'Gecersiz secim.'}
+if($choice -eq '3'){Invoke-Rehearsal ([uint32]$games[$selected-1].AppId) '';return}
 Invoke-Plan ([uint32]$games[$selected-1].AppId)

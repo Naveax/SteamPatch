@@ -31,6 +31,34 @@ namespace DepotDownloader
             return FinalizeLockedAsync(root, app, build, expected, null, null).GetAwaiter().GetResult();
         }
 
+        internal static void ValidateOriginal(string root, uint app, string expected, IEnumerable<uint> selected)
+        {
+            string acf = Path.Combine(root, ".DepotDownloader", $"appmanifest_{app}.acf");
+            byte[] bytes = HandoffCommit.ReadProtected(acf);
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Original ACF hash mismatch.");
+            string backup = acf + "." + Convert.ToHexString(SHA256.HashData(bytes)) + ".bak";
+            LowSpacePatch.GuardMetadata(backup);
+            if (File.Exists(backup) || Directory.Exists(backup)) throw new IOException("Backup already exists; inspect before update.");
+            var state = new KeyValue();
+            using (var input = new MemoryStream(bytes, false))
+                if (!state.ReadAsText(input)) throw new InvalidDataException("Cannot parse copied ACF.");
+            if (!string.Equals(state.Name, "AppState", StringComparison.OrdinalIgnoreCase) || state["appid"].AsUnsignedInteger() != app ||
+                state.Children.GroupBy(k => k.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() != 1))
+                throw new InvalidDataException("Invalid or ambiguous copied ACF.");
+            var ids = new HashSet<uint>();
+            foreach (var entry in state["InstalledDepots"].Children)
+                if (!uint.TryParse(entry.Name, out var id) || id == 0 || !ids.Add(id) ||
+                    entry.Children.GroupBy(k => k.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() != 1) ||
+                    !ulong.TryParse(entry["manifest"].Value, out var gid) || gid == 0 || gid == ulong.MaxValue ||
+                    !ulong.TryParse(entry["size"].Value, out _))
+                    throw new InvalidDataException("Invalid copied depot record.");
+            if (ids.Count == 0 || !ids.SetEquals(selected)) throw new InvalidDataException("Complete exact copied depot set required.");
+            var beta = state["UserConfig"]["BetaKey"].Value;
+            if (!string.IsNullOrEmpty(beta) && !beta.Equals("public", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Only public copied installations supported.");
+        }
+
         // Caller holds the existing isolated workspace lock throughout the live session.
         internal static async Task<int> FinalizeLockedAsync(string root, uint app, ulong build, string expected,
             IReadOnlyDictionary<uint, DepotManifest> fresh, Func<Task> recheck)

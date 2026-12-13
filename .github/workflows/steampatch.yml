@@ -26,6 +26,10 @@ jobs:
         run: dotnet build DepotDownloader.sln -c Release --nologo -warnaserror
       - name: Offline regression suite
         run: dotnet run --project SteamPatch.Tests -c Release
+      - name: Disposable ext4 disk-full recovery
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tests/Invoke-DiskFullAcceptance.sh
       - name: Windows GUI construction smoke test
         if: runner.os == 'Windows'
         shell: powershell

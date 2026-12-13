@@ -21,6 +21,12 @@ namespace DepotDownloader
 
         static async Task<int> Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--prepare-installed-copy")
+            {
+                if (args.Length != 3 || !uint.TryParse(args[1], out var copyApp) || copyApp == 0) return 1;
+                try { return LabCopy.Prepare(copyApp, args[2]); }
+                catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--lab-finalize")
             {
                 if (args.Length != 5 || !uint.TryParse(args[2], out var app) || !ulong.TryParse(args[3], out var build)) return 1;
@@ -155,19 +161,27 @@ namespace DepotDownloader
 
             ContentDownloader.Config.InstallDirectory = GetParameter<string>(args, "-dir");
             var planInstalled = HasParameter(args, "-plan-installed");
-            ContentDownloader.Config.CurrentHandoffDigest = GetParameter<string>(args, "-lab-finalize-current");
-            if (HasParameter(args, "-lab-finalize-current") &&
+            ContentDownloader.Config.UpdateCurrentLab = HasParameter(args, "-lab-update-current");
+            var finalizeCurrent = HasParameter(args, "-lab-finalize-current");
+            if (finalizeCurrent && ContentDownloader.Config.UpdateCurrentLab)
+            {
+                Console.Error.WriteLine("Choose one current lab operation.");
+                return 1;
+            }
+            ContentDownloader.Config.CurrentHandoffDigest = GetParameter<string>(args, ContentDownloader.Config.UpdateCurrentLab ? "-lab-update-current" : "-lab-finalize-current");
+            if ((finalizeCurrent || ContentDownloader.Config.UpdateCurrentLab) &&
                 (ContentDownloader.Config.CurrentHandoffDigest == null || ContentDownloader.Config.CurrentHandoffDigest.Length != 64 ||
                 !ContentDownloader.Config.CurrentHandoffDigest.All(Uri.IsHexDigit) || planInstalled ||
-                HasParameter(args, "-plan-only") || HasParameter(args, "-low-space") || HasParameter(args, "-steam-source") ||
+                HasParameter(args, "-plan-only") || HasParameter(args, "-low-space") ||
+                (!ContentDownloader.Config.UpdateCurrentLab && HasParameter(args, "-steam-source")) ||
                 HasParameter(args, "-use-lancache") || HasParameter(args, "-manifest")))
             {
                 Console.Error.WriteLine("Current handoff requires only an exact copied ACF digest and current public depots in a marked lab.");
                 return 1;
             }
-            ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled || ContentDownloader.Config.CurrentHandoffDigest != null;
-            ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space") || ContentDownloader.Config.PlanOnly;
-            if (ContentDownloader.Config.PlanOnly && ContentDownloader.Config.RememberPassword)
+            ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled || finalizeCurrent;
+            ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space") || ContentDownloader.Config.PlanOnly || ContentDownloader.Config.UpdateCurrentLab;
+            if ((ContentDownloader.Config.PlanOnly || ContentDownloader.Config.UpdateCurrentLab) && ContentDownloader.Config.RememberPassword)
             {
                 Console.Error.WriteLine("Plan-only does not allow persistent credentials.");
                 return 1;
@@ -437,6 +451,20 @@ namespace DepotDownloader
                     depotManifestIds.AddRange(depotIdList.Select(depotId => (depotId, ContentDownloader.INVALID_MANIFEST_ID)));
                 }
 
+                if (ContentDownloader.Config.UpdateCurrentLab)
+                {
+                    try
+                    {
+                        if (ContentDownloader.Config.SteamSource != 0 && ContentDownloader.Config.SteamSource != appId)
+                            throw new InvalidDataException("Steam source must match copied app.");
+                        LabHandoff.ValidateOriginal(ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest, depotIdList);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidDataException)
+                    {
+                        Console.Error.WriteLine(ex.Message);
+                        return 1;
+                    }
+                }
                 PrintUnconsumedArgs(args);
 
                 if (InitializeSteam(username, password))
@@ -651,6 +679,7 @@ namespace DepotDownloader
             Console.WriteLine("  -space-limit-mib <#>     - optional downward cap on reported available space for low-space planning");
             Console.WriteLine("  -plan-installed          - scan installed Steam app read-only; -dir is isolated metadata workspace");
             Console.WriteLine("  -lab-finalize-current <sha256> - verify fresh public manifests and finalize a copied ACF only");
+            Console.WriteLine("  -lab-update-current <sha256> - update isolated copy and finalize copied ACF in one session");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");
             Console.WriteLine("  -cellid <#>              - the overridden CellID of the content server to download from.");
             Console.WriteLine("  -max-downloads <#>       - maximum number of chunks to download concurrently. (default: 8).");

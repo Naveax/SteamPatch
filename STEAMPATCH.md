@@ -1,4 +1,4 @@
-# SteamPatch V0.14 (experimental lab edition)
+# SteamPatch V0.15 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -138,6 +138,15 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual anonymous full installed Steamworks plan passed: app 228980, build 27272748, 8 selected installed depots, 182 files, 374 chunks, 262,144,485 bytes, all target manifests matched and download estimate zero. No live game mutation.
 - Anonymous access to installed free and commercial game candidates was denied by Steam. QR authentication requires the account holder to approve the login; authenticated commercial-game acceptance, closed-client live mutation, ACF reconciliation in the real library and launching the updated game through Steam remain blocked. The test package is expressly not a live-game updater.
 - V0.13 exact Windows/Linux CI passed. Friend distribution includes the executable, launcher, documentation, GPL license and exact corresponding source archive. Windows CI now runs the launcher smoke test.
+
+## V0.15 combined current update and small-game rehearsal
+- New -lab-update-current <SHA256> combines current direct public depot resolution, fresh CDN manifests, low-space update, complete file verification and copied ACF handoff within one Steam session. The original copied ACF digest and exact depot selection are checked before authentication and before payload mutation; the immutable public build/depot binding is rechecked before update and final replacement. Only marked isolated directories outside steamapps are allowed. Persistent login and mismatched Steam source are denied.
+- Actual historical-to-current Steamworks update app 228980/depot 228989: 25,674,515 -> 25,781,643 bytes; 139,264 bytes estimated allocation growth; 64 MiB effective cap denied, 65 MiB admitted, original ACF backup matched and final download estimate zero. Wrong digest and wrong depot set also denied without payload/ACF mutation. Reproducible via tests/Invoke-IntegratedAcceptance.ps1.
+- --prepare-installed-copy creates a new disposable full copy of a completed public installation (maximum 2 GiB/100,000 files). Source and destination SHA256 verification, original ACF recheck, copy receipt and marker after completion. Not an atomic snapshot, not the large-game low-space path. Actual DDNet app 412220: 930 files, 103,234,353 bytes, two depots; copy receipt and existing destination denial passed. Original installation remained untouched by SteamPatch.
+- Actual Steam graceful shutdown: same Windows session, no observed running game, downloading entries or active update states. Client exited normally, DDNet original ACF digest unchanged, Steam process restarted. This is not client recognition of an updated game.
+- Friend launcher adds small-game copy rehearsal and Resume using copied ACF receipt and ephemeral QR authentication. Actual account-holder QR approval and commercial-game access remain required. Unauthenticated public fixture acceptance is not commercial-game acceptance.
+- Local Windows suite 1982 PASS. New Linux hosted CI step creates a disposable 128 MiB ext4 loop image, tests kernel ENOSPC during the actual scoped writer, verifies pending receipt/handle cleanup and retries after freeing only its own filler. This new real-disk-full test is pending exact CI acceptance. No local elevation or host-disk filling was performed.
+- Live library writes, actual Steam client recognition, launch of a newly updated commercial game and the friend's original 300 GB installation remain unaccepted. Full rollback is not guaranteed by the low-space algorithm. No production claim.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

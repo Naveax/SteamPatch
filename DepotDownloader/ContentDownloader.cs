@@ -778,9 +778,17 @@ namespace DepotDownloader
                     var expected = fresh.ToDictionary(d => d.Key, d => d.Value.ManifestGID);
                     var binding = Config.CurrentHandoffBinding;
                     binding.RequireManifests(expected);
-                    await LabHandoff.FinalizeLockedAsync(root, binding.App, binding.Build,
-                        Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
-                    return;
+                    if (Config.UpdateCurrentLab)
+                    {
+                        LabHandoff.ValidateOriginal(root, binding.App, Config.CurrentHandoffDigest, binding.DepotIds());
+                        binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds()));
+                    }
+                    else
+                    {
+                        await LabHandoff.FinalizeLockedAsync(root, binding.App, binding.Build,
+                            Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
+                        return;
+                    }
                 }
                 var volume = DiskBudget.Query(scanRoot);
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit);
@@ -873,6 +881,14 @@ namespace DepotDownloader
                 await DownloadSteam3AsyncDepotFiles(cts, downloadCounter, depotFileData, allFileNamesAllDepots, durableStash);
             }
             durableStash?.Complete();
+            if (Config.UpdateCurrentLab)
+            {
+                var binding = Config.CurrentHandoffBinding;
+                var fresh = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
+                await LabHandoff.FinalizeLockedAsync(Config.InstallDirectory, binding.App, binding.Build,
+                    Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
+                Console.WriteLine("CURRENT_LAB_UPDATE_PASS");
+            }
 
             Ansi.Progress(Ansi.ProgressState.Hidden);
 
@@ -916,7 +932,7 @@ namespace DepotDownloader
                 DepotConfigStore.Save();
             }
 
-            if (Config.CurrentHandoffDigest == null && lastManifestId != INVALID_MANIFEST_ID)
+            if ((Config.CurrentHandoffDigest == null || Config.UpdateCurrentLab) && lastManifestId != INVALID_MANIFEST_ID)
             {
                 // We only have to show this warning if the old manifest ID was different
                 var badHashWarning = (lastManifestId != depot.ManifestId);
@@ -1053,7 +1069,7 @@ namespace DepotDownloader
                     cts.Token.ThrowIfCancellationRequested();
 
                     if (Config.LowSpace) PatchPlanning.ValidateManifest(newManifest, depot.DepotId, depot.ManifestId);
-                    if (Config.CurrentHandoffDigest == null && !Util.SaveManifestToFile(configDir, newManifest) && Config.LowSpace)
+                    if ((Config.CurrentHandoffDigest == null || Config.UpdateCurrentLab) && !Util.SaveManifestToFile(configDir, newManifest) && Config.LowSpace)
                         throw new IOException("Failed to persist target manifest.");
                 }
             }
