@@ -76,6 +76,56 @@ try {
     $null = Invoke-Engine @('--lab-finalize',$lab,'1007','20',$digest)
     if ((Get-FileHash "$acf.$digest.bak" -Algorithm SHA256).Hash -ne $digest) { throw 'Backup mismatch' }
     if ((Get-Content $acf -Raw) -notmatch '"manifest"\s+"7604377918839582995"') { throw 'Handoff target missing' }
+    # Current handoff has no caller-supplied build or historical target. The old fixture
+    # path remains separate. Re-fetch the manifest even if its cached sidecar is damaged.
+    $currentOriginal = '"AppState" { "appid" "1007" "name" "Fixture" "installdir" "Fixture" "buildid" "11" "StateFlags" "6" "InstalledDepots" { "1004" { "manifest" "1" "size" "1" } } }'
+    [IO.File]::WriteAllText($acf,$currentOriginal)
+    $currentHash=(Get-FileHash $acf -Algorithm SHA256).Hash
+    $currentArgs=@('-app','1007','-depot','1004','-dir',$lab,'-lab-finalize-current',$currentHash)
+    function Assert-Unchanged([string]$hash) {
+        if((Get-FileHash $acf -Algorithm SHA256).Hash -ne $hash -or (Test-Path "$acf.$hash.bak")) {throw 'Denied current handoff mutated ACF or backup'}
+    }
+    $null=Invoke-Engine ($currentArgs+@('-manifest','7604377918839582995')) 1
+    Assert-Unchanged $currentHash
+    $null=Invoke-Engine ($currentArgs+@('-branch','not-a-real-branch')) 1
+    Assert-Unchanged $currentHash
+    $null=Invoke-Engine ($currentArgs[0..6]+@(('0'*64))) 1
+    Assert-Unchanged $currentHash
+    [IO.File]::WriteAllText($pending,'{"App":1007,"Depot":1004,"Target":7604377918839582995,"Previous":7604377918839582995}')
+    $null=Invoke-Engine $currentArgs 1
+    Assert-Unchanged $currentHash
+    Remove-Item -LiteralPath $pending
+    $duplicate=$currentOriginal.Replace('"buildid" "11"','"buildid" "11" "BuildID" "12"')
+    [IO.File]::WriteAllText($acf,$duplicate)
+    $duplicateHash=(Get-FileHash $acf -Algorithm SHA256).Hash
+    $null=Invoke-Engine ($currentArgs[0..6]+@($duplicateHash)) 1
+    Assert-Unchanged $duplicateHash
+    [IO.File]::WriteAllText($acf,$currentOriginal.Replace('"1004" {','"1005" {'))
+    $wrongSetHash=(Get-FileHash $acf -Algorithm SHA256).Hash
+    $null=Invoke-Engine ($currentArgs[0..6]+@($wrongSetHash)) 1
+    Assert-Unchanged $wrongSetHash
+    [IO.File]::WriteAllText($acf,$currentOriginal)
+    $stream=[IO.File]::Open($dll,'Open','ReadWrite','None')
+    try{$stream.Position=12345;$originalByte=$stream.ReadByte();$stream.Position=12345;$stream.WriteByte([byte]($originalByte -bxor 255));$stream.Flush($true)}finally{$stream.Dispose()}
+    $null=Invoke-Engine $currentArgs 1
+    Assert-Unchanged $currentHash
+    $stream=[IO.File]::Open($dll,'Open','ReadWrite','None')
+    try{$stream.Position=12345;$stream.WriteByte([byte]$originalByte);$stream.Flush($true)}finally{$stream.Dispose()}
+    $sidecar=Join-Path $meta '1004_7604377918839582995.manifest.sha'
+    [IO.File]::WriteAllBytes($sidecar,(New-Object byte[] 20))
+    $before=@(Get-ChildItem $lab -File -Recurse|Where-Object {$_.FullName -notlike "$meta\*" -and $_.Name -ne '.steampatch-lock'}|Get-FileHash -Algorithm SHA256|Sort-Object Path)
+    $configBefore=(Get-FileHash (Join-Path $meta 'depot.config') -Algorithm SHA256).Hash
+    $output=Invoke-Engine $currentArgs
+    if($output -notmatch 'CURRENT_LAB_HANDOFF_PASS app=1007 build=([0-9]+) depots=1 bytes=67863136'){throw 'Current handoff proof missing'}
+    $serverBuild=$Matches[1]
+    if($serverBuild -eq '11' -or $output -notmatch 'Downloading depot 1004 manifest' -or ([regex]::Matches($output,'Got AppInfo for 1007')).Count -lt 3){throw 'Fresh correspondence missing'}
+    if((Get-Content $acf -Raw) -notmatch ('"buildid"\s+"'+$serverBuild+'"')){throw 'Server build not committed'}
+    if((Get-FileHash "$acf.$currentHash.bak" -Algorithm SHA256).Hash -ne $currentHash){throw 'Current backup mismatch'}
+    $after=@(Get-ChildItem $lab -File -Recurse|Where-Object {$_.FullName -notlike "$meta\*" -and $_.Name -ne '.steampatch-lock'}|Get-FileHash -Algorithm SHA256|Sort-Object Path)
+    if(Compare-Object $before $after -Property Path,Hash){throw 'Current handoff changed payload'}
+    if((Get-FileHash (Join-Path $meta 'depot.config') -Algorithm SHA256).Hash -ne $configBefore){throw 'Current handoff changed depot config'}
+    if(@([IO.File]::ReadAllBytes($sidecar)|Where-Object {$_ -ne 0}).Count -ne 0){throw 'Current handoff rewrote untrusted cache'}
+    Write-Output "CURRENT_HANDOFF_ACCEPTANCE_PASS denied=7 serverBuild=$serverBuild"
     Write-Output 'CDN_ACCEPTANCE_PASS'
 } finally {
     Set-Location $original

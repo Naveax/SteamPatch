@@ -155,7 +155,17 @@ namespace DepotDownloader
 
             ContentDownloader.Config.InstallDirectory = GetParameter<string>(args, "-dir");
             var planInstalled = HasParameter(args, "-plan-installed");
-            ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled;
+            ContentDownloader.Config.CurrentHandoffDigest = GetParameter<string>(args, "-lab-finalize-current");
+            if (HasParameter(args, "-lab-finalize-current") &&
+                (ContentDownloader.Config.CurrentHandoffDigest == null || ContentDownloader.Config.CurrentHandoffDigest.Length != 64 ||
+                !ContentDownloader.Config.CurrentHandoffDigest.All(Uri.IsHexDigit) || planInstalled ||
+                HasParameter(args, "-plan-only") || HasParameter(args, "-low-space") || HasParameter(args, "-steam-source") ||
+                HasParameter(args, "-use-lancache") || HasParameter(args, "-manifest")))
+            {
+                Console.Error.WriteLine("Current handoff requires only an exact copied ACF digest and current public depots in a marked lab.");
+                return 1;
+            }
+            ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled || ContentDownloader.Config.CurrentHandoffDigest != null;
             ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space") || ContentDownloader.Config.PlanOnly;
             if (ContentDownloader.Config.PlanOnly && ContentDownloader.Config.RememberPassword)
             {
@@ -382,6 +392,14 @@ namespace DepotDownloader
 
                 var depotIdList = GetParameterList<uint>(args, "-depot");
                 var manifestIdList = GetParameterList<ulong>(args, "-manifest");
+                if (ContentDownloader.Config.CurrentHandoffDigest != null &&
+                    (depotIdList.Count == 0 || depotIdList.Distinct().Count() != depotIdList.Count ||
+                    !string.Equals(branch, ContentDownloader.DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase) ||
+                    !string.IsNullOrEmpty(ContentDownloader.Config.BetaPassword)))
+                {
+                    Console.Error.WriteLine("Current handoff requires explicit unique public-branch depots.");
+                    return 1;
+                }
                 if (installedGame != null)
                 {
                     if (depotIdList.Count == 0 && manifestIdList.Count == 0)
@@ -418,7 +436,8 @@ namespace DepotDownloader
                     }
                     catch (Exception ex) when (
                         ex is ContentDownloaderException
-                        || ex is OperationCanceledException)
+                        || ex is OperationCanceledException
+                        || (ContentDownloader.Config.CurrentHandoffDigest != null && (ex is InvalidDataException || ex is IOException)))
                     {
                         Console.WriteLine(ex.Message);
                         return 1;
@@ -619,6 +638,7 @@ namespace DepotDownloader
             Console.WriteLine("  -plan-only               - resolve target and scan local bytes without changing game files");
             Console.WriteLine("  -memory-budget-mib <#>   - estimated transfer working budget, 64-1024 MiB (auto: 64-256)");
             Console.WriteLine("  -plan-installed          - scan installed Steam app read-only; -dir is isolated metadata workspace");
+            Console.WriteLine("  -lab-finalize-current <sha256> - verify fresh public manifests and finalize a copied ACF only");
             Console.WriteLine("  -manifest-only           - downloads a human readable manifest for any depots that would be downloaded.");
             Console.WriteLine("  -cellid <#>              - the overridden CellID of the content server to download from.");
             Console.WriteLine("  -max-downloads <#>       - maximum number of chunks to download concurrently. (default: 8).");

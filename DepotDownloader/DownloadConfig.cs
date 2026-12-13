@@ -24,6 +24,9 @@ namespace DepotDownloader
         public bool VerifyAll { get; set; }
         public bool LowSpace { get; set; }
         public bool PlanOnly { get; set; }
+        public string CurrentHandoffDigest { get; set; }
+        public uint CurrentHandoffApp { get; set; }
+        public uint CurrentHandoffBuild { get; set; }
         public string PlanSourceDirectory { get; set; }
         public ulong PlanInstalledBuild { get; set; }
         public uint SteamSource { get; set; }

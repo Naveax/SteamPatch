@@ -575,6 +575,11 @@ namespace DepotDownloader
                 }
             }
 
+            if (Config.CurrentHandoffDigest != null)
+            {
+                Config.CurrentHandoffApp = appId;
+                Config.CurrentHandoffBuild = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId), null);
+            }
             var infos = new List<DepotDownloadInfo>();
 
             foreach (var (depotId, manifestId) in depotManifestIds)
@@ -600,6 +605,27 @@ namespace DepotDownloader
                 Console.WriteLine("App {0} was not completely downloaded.", appId);
                 throw;
             }
+        }
+
+        static async Task<uint> RefreshCurrentPublicBuild(uint appId, IEnumerable<uint> selected, IReadOnlyDictionary<uint, ulong> expected)
+        {
+            // Remove any stale response first. A failed/aborted request cannot reuse it.
+            steam3.AppInfo.Remove(appId);
+            await steam3.RequestAppInfo(appId, true);
+            var depots = GetSteam3AppSection(appId, EAppInfoSection.Depots);
+            if (depots == null) throw new ContentDownloaderException("Fresh public app metadata unavailable.");
+            uint build = GetSteam3AppBuildNumber(appId, DEFAULT_BRANCH);
+            if (build == 0 || (expected != null && build != Config.CurrentHandoffBuild))
+                throw new ContentDownloaderException("Public build unavailable or changed; no handoff.");
+            foreach (uint id in selected)
+            {
+                var depot = depots[id.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+                if (depot == KeyValue.Invalid || depot["depotfromapp"] != KeyValue.Invalid ||
+                    !ulong.TryParse(depot["manifests"][DEFAULT_BRANCH]["gid"].Value, out ulong gid) || gid == 0 || gid == INVALID_MANIFEST_ID ||
+                    (expected != null && (!expected.TryGetValue(id, out ulong wanted) || wanted != gid)))
+                    throw new ContentDownloaderException("Direct public manifest correspondence unavailable or changed; no handoff.");
+            }
+            return build;
         }
 
         static async Task<DepotDownloadInfo> GetDepotInfo(uint depotId, uint appId, ulong manifestId, string branch)
@@ -741,6 +767,17 @@ namespace DepotDownloader
                     all.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)).SelectMany(f => f.Chunks)
                         .Select(c => new TransferBudget.ChunkSize(c.UncompressedLength, c.CompressedLength)));
                 Console.WriteLine("STEAMPATCH_BUDGET " + System.Text.Json.JsonSerializer.Serialize(Config.TransferPlan));
+                if (Config.CurrentHandoffDigest != null)
+                {
+                    if (depotsToDownload.Count != depots.Count || depotsToDownload.Any(d => d.depotDownloadInfo.AppId != Config.CurrentHandoffApp ||
+                        !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                        throw new ContentDownloaderException("Current handoff requires the exact direct public depot set.");
+                    var fresh = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
+                    var expected = fresh.ToDictionary(d => d.Key, d => d.Value.ManifestGID);
+                    await LabHandoff.FinalizeLockedAsync(root, Config.CurrentHandoffApp, Config.CurrentHandoffBuild,
+                        Config.CurrentHandoffDigest, fresh, async () => { await RefreshCurrentPublicBuild(Config.CurrentHandoffApp, expected.Keys, expected); });
+                    return;
+                }
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token);
                 long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(scanRoot))).AvailableFreeSpace;
                 const long reserve = 64L * 1024 * 1024;
@@ -863,7 +900,7 @@ namespace DepotDownloader
                 DepotConfigStore.Save();
             }
 
-            if (lastManifestId != INVALID_MANIFEST_ID)
+            if (Config.CurrentHandoffDigest == null && lastManifestId != INVALID_MANIFEST_ID)
             {
                 // We only have to show this warning if the old manifest ID was different
                 var badHashWarning = (lastManifestId != depot.ManifestId);
@@ -871,14 +908,14 @@ namespace DepotDownloader
                 if (Config.LowSpace && oldManifest != null) PatchPlanning.ValidateManifest(oldManifest, depot.DepotId, lastManifestId);
             }
 
-            if (lastManifestId == depot.ManifestId && oldManifest != null)
+            if (Config.CurrentHandoffDigest == null && lastManifestId == depot.ManifestId && oldManifest != null)
             {
                 newManifest = oldManifest;
                 Console.WriteLine("Already have manifest {0} for depot {1}.", depot.ManifestId, depot.DepotId);
             }
             else
             {
-                newManifest = Util.LoadManifestFromFile(configDir, depot.DepotId, depot.ManifestId, true);
+                newManifest = Config.CurrentHandoffDigest == null ? Util.LoadManifestFromFile(configDir, depot.DepotId, depot.ManifestId, true) : null;
 
                 if (newManifest != null)
                 {
@@ -890,11 +927,13 @@ namespace DepotDownloader
 
                     ulong manifestRequestCode = 0;
                     var manifestRequestCodeExpiration = DateTime.MinValue;
+                    int manifestAttempts = 0;
 
                     do
                     {
                         cts.Token.ThrowIfCancellationRequested();
-
+                        if (Config.LowSpace && ++manifestAttempts > 8)
+                            throw new ContentDownloaderException("Manifest retry budget exhausted.");
                         Server connection = null;
 
                         try
@@ -998,7 +1037,7 @@ namespace DepotDownloader
                     cts.Token.ThrowIfCancellationRequested();
 
                     if (Config.LowSpace) PatchPlanning.ValidateManifest(newManifest, depot.DepotId, depot.ManifestId);
-                    if (!Util.SaveManifestToFile(configDir, newManifest) && Config.LowSpace)
+                    if (Config.CurrentHandoffDigest == null && !Util.SaveManifestToFile(configDir, newManifest) && Config.LowSpace)
                         throw new IOException("Failed to persist target manifest.");
                 }
             }

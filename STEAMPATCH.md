@@ -1,4 +1,4 @@
-# SteamPatch V0.9 (experimental lab edition)
+# SteamPatch V0.10 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -100,6 +100,15 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual NTFS sparse offset probe: 500 GiB and 1 TiB logical lengths; beginning, beyond 4 GiB and end positions validated by SHA-1, four unique 1 MiB extents allocated in total. This is an addressing test, not a full-image scan or physical 1 TiB allocation.
 - The dense test harness now supports --physical-100g (25,600 blocks of 4 MiB, 512 changed blocks). Full acceptance requires completion of both planning and final verification; this is not a live commercial game or actual CDN throughput benchmark.
 - V0.8 exact Windows/Linux CI passed. Live Steam write mode and production release remain blocked.
+
+## V0.10 current public-build lab handoff
+- New -lab-finalize-current <SHA256> mode accepts only explicit unique direct public-branch depots in a marked isolated workspace. It rejects explicit historical manifests, LAN cache, non-public branches, installed-game scan mode, persistent credentials and incompatible modes. It does not patch game files.
+- The session obtains current public app metadata, discards any cached AppInfo before forced refresh, resolves the server build number, fetches target manifests from the CDN rather than the local manifest cache, and verifies the exact copied ACF/depot-config/manifest correspondence. After verifying all target files, it refreshes AppInfo again before the copied ACF replacement and denies changed build or depot GID. This is a server-observed correspondence check, not a signed Valve attestation or an atomic server-side transaction.
+- ACF parsing uses the exact previously hashed byte buffer, rejects duplicate case-insensitive fields and wrong root names, and uses bounded single-link reads. The copied original SHA256 is rechecked immediately before replacement; the original is preserved as a backup. The legacy --lab-finalize fixture mode is explicitly non-authoritative and remains for offline tests.
+- Actual public CDN acceptance: app 1007, depot 1004, build 25329704, manifest 7604377918839582995, eight files / 67,863,136 bytes. Seven negative cases denied without ACF or backup mutation (historical manifest, non-public branch, wrong digest, pending journal, duplicate ACF field, incorrect depot set, damaged payload). Positive current handoff succeeded despite a damaged local manifest sidecar, with no payload or depot.config change. Fresh sidecar was deliberately not rewritten.
+- Windows local offline suite remains 1737 PASS; real CDN acceptance includes the seven new denials and positive current handoff. Manifest retry limit is eight attempts; actual network fault injection and changing server build during verification are not yet tested. NuGet scan reported no vulnerable package at scan time.
+- Prior V0.9 100 GiB physical fixture acceptance completed with exit 0: 107,374,182,400 bytes, 25,600 blocks, 512 changed blocks (2,147,483,648 bytes), creation 56.639 s, planning 189.445 s, patch plus full chunk revalidation 390.272 s, peak working set 51,519,488 bytes, CPU 46.938 s including generation. Non-sparse/uncompressed Archive file; local synthetic payload simulation, not CDN benchmark. Fixture removed and large-lab empty.
+- V0.9 exact Windows/Linux CI passed. Shared/proxied depots, commercial game authentication, real Steam client recognition, live writes, power-loss durability and independent security review remain outside current acceptance.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
