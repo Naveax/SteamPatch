@@ -976,12 +976,12 @@ namespace DepotDownloader
 
                     ulong manifestRequestCode = 0;
                     var manifestRequestCodeExpiration = DateTime.MinValue;
-                    int manifestAttempts = 0;
+                    var manifestRetry = new TransferRetryBudget();
 
                     do
                     {
                         cts.Token.ThrowIfCancellationRequested();
-                        if (Config.LowSpace && ++manifestAttempts > 8)
+                        if (Config.LowSpace && !await manifestRetry.NextAsync(cts.Token).ConfigureAwait(false))
                             throw new ContentDownloaderException("Manifest retry budget exhausted.");
                         Server connection = null;
 
@@ -1035,6 +1035,8 @@ namespace DepotDownloader
                         }
                         catch (TaskCanceledException)
                         {
+                            cts.Token.ThrowIfCancellationRequested();
+                            if (Config.LowSpace) cdnPool.ReturnBrokenConnection(connection);
                             Console.WriteLine("Connection timeout downloading depot manifest {0} {1}. Retrying.", depot.DepotId, depot.ManifestId);
                         }
                         catch (SteamKitWebRequestException e)
@@ -1211,7 +1213,7 @@ namespace DepotDownloader
                         await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
                         {
                             await DownloadSteam3AsyncDepotFileChunk(cts, downloadCounter, depotFilesData,
-                                q.fileData, q.fileStreamData, q.chunk, writer);
+                                q.fileData, q.fileStreamData, q.chunk, writer, cancellationToken);
                         });
                     }
                     finally
@@ -1532,9 +1534,11 @@ namespace DepotDownloader
             DepotFilesData depotFilesData,
             DepotManifest.FileData file,
             FileStreamData fileStreamData,
-            DepotManifest.ChunkData chunk, ScopedChunkWriter scopedWriter = null)
+            DepotManifest.ChunkData chunk, ScopedChunkWriter scopedWriter = null, CancellationToken batchToken = default)
         {
-            cts.Token.ThrowIfCancellationRequested();
+            using var linked = scopedWriter != null ? CancellationTokenSource.CreateLinkedTokenSource(cts.Token, batchToken) : null;
+            var transferToken = linked?.Token ?? cts.Token;
+            transferToken.ThrowIfCancellationRequested();
 
             var depot = depotFilesData.depotDownloadInfo;
             var depotDownloadCounter = depotFilesData.depotCounter;
@@ -1545,15 +1549,15 @@ namespace DepotDownloader
                 throw new ContentDownloaderException("Chunk exceeds preflight transfer budget.");
             var written = 0;
             var chunkBuffer = ArrayPool<byte>.Shared.Rent((int)chunk.UncompressedLength);
-            int attempts = 0;
+            var chunkRetry = new TransferRetryBudget();
 
             try
             {
                 do
                 {
-                    cts.Token.ThrowIfCancellationRequested();
+                    transferToken.ThrowIfCancellationRequested();
 
-                    if (Config.LowSpace && ++attempts > 8)
+                    if (Config.LowSpace && !await chunkRetry.NextAsync(transferToken).ConfigureAwait(false))
                         throw new ContentDownloaderException("Chunk retry budget exhausted; rerun to resume the pending transaction.");
                     Server connection = null;
 
@@ -1584,6 +1588,7 @@ namespace DepotDownloader
                     }
                     catch (TaskCanceledException)
                     {
+                        transferToken.ThrowIfCancellationRequested();
                         Console.WriteLine("Connection timeout downloading chunk {0}", chunkID);
                         cdnPool.ReturnBrokenConnection(connection);
                     }
@@ -1628,8 +1633,8 @@ namespace DepotDownloader
                     cts.Cancel();
                 }
 
-                // Throw the cancellation exception if requested so that this task is marked failed
-                cts.Token.ThrowIfCancellationRequested();
+                // A failed sibling cancels queued writes even when SteamKit cannot cancel its active HTTP request.
+                transferToken.ThrowIfCancellationRequested();
                 if (Config.LowSpace && (written != chunk.UncompressedLength ||
                     !System.Security.Cryptography.SHA1.HashData(chunkBuffer.AsSpan(0, written)).AsSpan().SequenceEqual(chunk.ChunkID)))
                     throw new ContentDownloaderException("Low-space downloaded chunk hash or length mismatch.");
@@ -1637,7 +1642,7 @@ namespace DepotDownloader
                 if (scopedWriter != null)
                 {
                     await scopedWriter.WriteAsync(depot.InstallDir, file.FileName, checked((long)file.TotalSize),
-                        checked((long)chunk.Offset), chunkBuffer.AsMemory(0, written), fileStreamData.fileLock, cts.Token);
+                        checked((long)chunk.Offset), chunkBuffer.AsMemory(0, written), fileStreamData.fileLock, transferToken);
                 }
                 else
                     try

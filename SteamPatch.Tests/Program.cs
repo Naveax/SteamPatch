@@ -1046,6 +1046,20 @@ try
     }
     Console.WriteLine("HANDOFF_WITNESS_RECOVERY_PASS 10 cases");
 
+    Check(Enumerable.Range(1,8).Select(TransferRetryBudget.DelayMilliseconds).SequenceEqual(new[]{0,250,500,1000,2000,4000,4000,4000}),"retry delay schedule");passed++;
+    var retryCancel=new TransferRetryBudget();
+    Check(await retryCancel.NextAsync(default),"initial attempt");
+    using(var cancelDelay=new CancellationTokenSource())
+    {
+        cancelDelay.CancelAfter(30);
+        bool canceled=false;try{await retryCancel.NextAsync(cancelDelay.Token);}catch(OperationCanceledException){canceled=true;}
+        Check(canceled&&retryCancel.Attempts==1,"retry delay cancellation");
+    }
+    passed++;
+    await LoopbackRecovery.Run(root,false);passed++;
+    await LoopbackRecovery.Run(root,true);passed++;
+    Console.WriteLine("TRANSFER_RETRY_NETWORK_PASS 4 cases");
+
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

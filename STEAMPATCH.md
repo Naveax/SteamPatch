@@ -1,4 +1,4 @@
-# SteamPatch V0.17 (experimental lab edition)
+# SteamPatch V0.18 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -160,6 +160,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows local offline suite 2004 PASS: ten new boundary fixtures cover pre-replacement rejection, matching completion, intent already removed, wrong app/digest, altered ACF/backup/intent, pending depot and identical-byte replacement. These are controlled boundary fixtures, not a power-loss test or proof of a new payload verification.
 - Actual integrated public CDN update regression passed with binding denial, matching intent resume, ACF handoff and zero-download verification. V0.16 exact Windows and Linux CI succeeded.
 - Existing cooperative-lock, filesystem race, historical build recovery and live Steam client acceptance limitations remain. No live game writes, no authenticated commercial-game acceptance and no actual network interruption test performed this round.
+
+## V0.18 bounded network retry and batch cancellation
+- Low-space manifest/chunk requests use TransferRetryBudget, eight attempts with cancellable backoff 0/250/500/1000/2000/4000/4000/4000 ms (15.75 seconds total delay, excluding request durations). Manifest timeout rotates the failed CDN connection. Scoped chunk writes and retry waits honor linked batch cancellation. SteamKit's current request APIs do not accept a cancellation token, so active HTTP requests may still complete before cancellation is observed; no hard wall-clock bound claimed.
+- Windows local offline suite 2008 PASS, four added tests: delay schedule, cancellation during backoff, actual loopback TCP truncated HTTP body then successful reconnect, and eight consecutive truncated responses. Failed transfers preserve original bytes and pending intent; recovered transfer validates bytes before using the production scoped writer. The loopback fixture uses the shared production retry budget/writer/journal, not SteamKit's complete encrypted CDN pipeline. Actual public Steam CDN install/repair/plan/current handoff regression passed separately.
+- V0.17 exact hosted Windows/Linux CI completed successfully. Actual Steam account QR authorization, commercial-game acceptance, real Steam CDN-specific fault injection and live library mutation remain open. No host network disconnect or live game writes.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
