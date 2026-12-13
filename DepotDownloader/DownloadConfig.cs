@@ -26,6 +26,7 @@ namespace DepotDownloader
         public bool PlanOnly { get; set; }
         public string CurrentHandoffDigest { get; set; }
         public bool UpdateCurrentLab { get; set; }
+        public string DeliveryFixtureLibrary { get; set; }
         public uint CurrentHandoffApp { get; set; }
         public PublicBuildBinding CurrentHandoffBinding { get; set; }
         public IReadOnlyDictionary<uint, ulong> PlanInstalledDepots { get; set; }

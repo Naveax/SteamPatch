@@ -59,6 +59,13 @@ namespace DepotDownloader
             // No OpenOrCreate: an audit must not create or change any file.
             using var held = File.Open(lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
             LowSpacePatch.RequireSingleLink(held);
+            return VerifyLocked(root, app, originalDigest);
+        }
+
+        // Caller holds the same workspace lock through verification and external delivery.
+        internal static int VerifyLocked(string root, uint app, string originalDigest)
+        {
+            string meta = Path.Combine(root, ".DepotDownloader");
             HandoffCommit.RequireNoPending(meta);
             CurrentUpdateReceipt.RequireAbsent(meta);
             if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness.");

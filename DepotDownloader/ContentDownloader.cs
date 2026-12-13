@@ -974,6 +974,9 @@ namespace DepotDownloader
                         CurrentUpdateReceipt.RequirePresent(meta, binding, Config.CurrentHandoffDigest);
                     });
                 HandoffWitness.RecoverCommitted(meta, binding.App, Config.CurrentHandoffDigest);
+                if (Config.DeliveryFixtureLibrary != null)
+                    LibraryDelivery.DeliverFixture(Config.DeliveryFixtureLibrary, binding.App, Config.CurrentHandoffDigest, true, binding,
+                        () => binding.RequireSame(RefreshCurrentPublicBuild(binding.App, binding.DepotIds()).GetAwaiter().GetResult()));
                 Console.WriteLine("CURRENT_LAB_UPDATE_PASS");
             }
 

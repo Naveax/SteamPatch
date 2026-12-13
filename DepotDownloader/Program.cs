@@ -64,6 +64,12 @@ namespace DepotDownloader
                 finally { ContentDownloader.ShutdownSteam3(); }
             }
 #endif
+            if (args.Length > 0 && args[0] == "--library-delivery-fixture")
+            {
+                if (args.Length != 4 || !uint.TryParse(args[2], out var deliveryApp)) return 1;
+                try { return LibraryDelivery.DeliverFixture(args[1], deliveryApp, args[3]); }
+                catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--lab-verify-handoff")
             {
                 if (args.Length != 4 || !uint.TryParse(args[2], out var auditApp) || auditApp == 0) return 1;
@@ -261,6 +267,12 @@ namespace DepotDownloader
             }
             ContentDownloader.Config.PlanOnly = HasParameter(args, "-plan-only") || planInstalled || finalizeCurrent;
             ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space") || ContentDownloader.Config.PlanOnly || ContentDownloader.Config.UpdateCurrentLab;
+            if (HasParameter(args, "-fixture-library-delivery"))
+            {
+                ContentDownloader.Config.DeliveryFixtureLibrary = GetParameter<string>(args, "-fixture-library-delivery");
+                if (!ContentDownloader.Config.UpdateCurrentLab || string.IsNullOrWhiteSpace(ContentDownloader.Config.DeliveryFixtureLibrary))
+                    return 1;
+            }
             if ((ContentDownloader.Config.PlanOnly || ContentDownloader.Config.UpdateCurrentLab) && ContentDownloader.Config.RememberPassword)
             {
                 Console.Error.WriteLine("Plan-only does not allow persistent credentials.");
@@ -552,6 +564,8 @@ namespace DepotDownloader
                         if (ContentDownloader.Config.SteamSource != 0 && ContentDownloader.Config.SteamSource != appId)
                             throw new InvalidDataException("Steam source must match copied app.");
                         LabHandoff.ValidateOriginal(ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest, depotIdList);
+                        if (ContentDownloader.Config.DeliveryFixtureLibrary != null)
+                            LibraryDelivery.ValidateBeforeUpdate(ContentDownloader.Config.DeliveryFixtureLibrary, ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest);
                     }
                     catch (Exception ex) when (ex is IOException || ex is InvalidDataException)
                     {
