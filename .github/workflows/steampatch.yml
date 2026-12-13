@@ -33,7 +33,9 @@ jobs:
       - name: Windows reversible delivery rehearsal
         if: runner.os == 'Windows'
         shell: powershell
-        run: ./tests/Invoke-LiveDeliveryRehearsal.ps1 -Action SelfTest
+        run: |
+          ./tests/Invoke-LiveDeliveryRehearsal.ps1 -Action SelfTest
+          ./tests/Invoke-LiveDeliveryRehearsal.ps1 -Action CrashSelfTest
       - name: Windows GUI construction smoke test
         if: runner.os == 'Windows'
         shell: powershell
