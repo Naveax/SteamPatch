@@ -28,6 +28,7 @@ namespace DepotDownloader
             LowSpacePatch.GuardMetadata(Path.Combine(root, ".steampatch-lock"));
             using var patchLock = File.Open(Path.Combine(root, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             LowSpacePatch.RequireSingleLink(patchLock);
+            CurrentUpdateReceipt.RequireAbsent(meta);
             return FinalizeLockedAsync(root, app, build, expected, null, null).GetAwaiter().GetResult();
         }
 

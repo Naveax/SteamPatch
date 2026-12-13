@@ -218,7 +218,15 @@ namespace DepotDownloader
             using var patchLock = !string.IsNullOrWhiteSpace(ContentDownloader.Config.InstallDirectory) &&
                 File.Exists(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lab"))
                 ? File.Open(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None) : null;
-            if (ContentDownloader.Config.LowSpace && patchLock != null) LowSpacePatch.RequireSingleLink(patchLock);
+            if (patchLock != null)
+            {
+                LowSpacePatch.RequireSingleLink(patchLock);
+                if (!ContentDownloader.Config.UpdateCurrentLab)
+                {
+                    try { CurrentUpdateReceipt.RequireAbsent(Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader")); }
+                    catch (Exception e) when (e is IOException || e is InvalidDataException) { Console.Error.WriteLine(e.Message); return 1; }
+                }
+            }
             ContentDownloader.Config.VerifyAll = HasParameter(args, "-verify-all") || HasParameter(args, "-verify_all") || HasParameter(args, "-validate");
 
             if (HasParameter(args, "-use-lancache"))

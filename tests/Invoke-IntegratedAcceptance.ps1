@@ -31,8 +31,25 @@ try{
     if($o -notmatch 'Insufficient aggregate free space'){throw 'Low space diagnostic missing'}
     if((Compare-Object $before (PayloadHashes) -Property Path,Hash) -or (Get-FileHash $acf -Algorithm SHA256).Hash -ne $hash){throw 'Denied transaction changed payload or ACF'}
     if(Test-Path "$acf.$hash.bak"){throw 'Denied transaction created backup'}
+    $receipt=Join-Path $lab '.DepotDownloader\current-update.json'
+    if(Test-Path $receipt){throw 'Denied preflight created transaction receipt'}
+    # Reproduce a persisted pre-commit intent without altering payload.
+    $pinned='{"Schema":1,"App":228980,"Build":27272748,"OriginalAcfSHA256":"'+$hash+'","Depots":[{"DepotId":228989,"ManifestId":2779919052309208394}]}'
+    $wrong=$pinned.Replace('"Build":27272748','"Build":1')
+    [IO.File]::WriteAllText($receipt,$wrong)
+    $o=Invoke-Engine ($common+@($hash,'-space-limit-mib','65')) 1
+    if($o -notmatch 'Pending current-update binding differs'){throw 'Different target binding not denied'}
+    if([IO.File]::ReadAllText($receipt) -cne $wrong){throw 'Denied operation altered receipt'}
+    $o=Invoke-Engine @('-app','228980','-depot','228989','-dir',$lab,'-low-space') 1
+    if($o -notmatch 'Pending current update'){throw 'Alternate operation not denied'}
+    if((Compare-Object $before (PayloadHashes) -Property Path,Hash) -or (Get-FileHash $acf -Algorithm SHA256).Hash -ne $hash){throw 'Receipt denial changed data'}
+    [IO.File]::WriteAllText($receipt,$pinned)
+    Write-Output 'CURRENT_UPDATE_BINDING_DENIAL_PASS'
+
     $out=Invoke-Engine ($common+@($hash,'-space-limit-mib','65'))
     if($out -notmatch 'CURRENT_LAB_UPDATE_PASS'){throw 'Combined update marker missing'}
+    if(Test-Path $receipt){throw 'Completed transaction receipt remains'}
+    Write-Output 'CURRENT_UPDATE_RESUME_PASS'
     if((Get-FileHash "$acf.$hash.bak" -Algorithm SHA256).Hash -ne $hash){throw 'Original ACF backup mismatch'}
     $out=Invoke-Engine @('-app','228980','-depot','228989','-dir',$lab,'-plan-only')
     $lines=@($out -split '\r?\n'|Where-Object {$_ -like 'STEAMPATCH_PLAN *'})

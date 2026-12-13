@@ -33,6 +33,7 @@ namespace DepotDownloader
                 throw new InvalidDataException("Public depot set or manifest changed; no handoff.");
         }
         internal uint[] DepotIds() => depots.Keys.Order().ToArray();
+        internal ulong ManifestFor(uint id) => depots[id];
     }
     internal static class ManifestComparison
     {

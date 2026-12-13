@@ -465,6 +465,7 @@ namespace DepotDownloader
             }
 
             Directory.CreateDirectory(Path.Combine(configPath, CONFIG_DIR));
+            if (!Config.UpdateCurrentLab) CurrentUpdateReceipt.RequireAbsent(Path.Combine(configPath, CONFIG_DIR));
             DepotConfigStore.LoadFromFile(Path.Combine(configPath, CONFIG_DIR, "depot.config"));
 
             await steam3?.RequestAppInfo(appId);
@@ -581,6 +582,8 @@ namespace DepotDownloader
             {
                 Config.CurrentHandoffApp = appId;
                 Config.CurrentHandoffBinding = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
+                if (Config.UpdateCurrentLab)
+                    CurrentUpdateReceipt.RequireCompatible(Path.Combine(configPath, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
             }
             var infos = new List<DepotDownloadInfo>();
 
@@ -837,6 +840,8 @@ namespace DepotDownloader
                         LowSpacePatch.GuardMetadata(staged);
                         if (File.Exists(staged)) throw new ContentDownloaderException("Existing staging copy must be recovered before low-space mode.");
                     }
+                if (Config.UpdateCurrentLab)
+                    CurrentUpdateReceipt.Begin(Path.Combine(root, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
                 foreach (var d in depotsToDownload)
                 {
                     var info = d.depotDownloadInfo;
@@ -885,8 +890,15 @@ namespace DepotDownloader
             {
                 var binding = Config.CurrentHandoffBinding;
                 var fresh = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
+                var meta = Path.Combine(Config.InstallDirectory, CONFIG_DIR);
+                CurrentUpdateReceipt.RequirePresent(meta, binding, Config.CurrentHandoffDigest);
                 await LabHandoff.FinalizeLockedAsync(Config.InstallDirectory, binding.App, binding.Build,
-                    Config.CurrentHandoffDigest, fresh, async () => binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds())));
+                    Config.CurrentHandoffDigest, fresh, async () =>
+                    {
+                        binding.RequireSame(await RefreshCurrentPublicBuild(binding.App, binding.DepotIds()));
+                        CurrentUpdateReceipt.RequirePresent(meta, binding, Config.CurrentHandoffDigest);
+                    });
+                CurrentUpdateReceipt.Complete(meta, binding, Config.CurrentHandoffDigest);
                 Console.WriteLine("CURRENT_LAB_UPDATE_PASS");
             }
 

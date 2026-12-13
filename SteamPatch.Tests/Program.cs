@@ -978,6 +978,42 @@ try
         Check(!LowSpacePatch.Matches(f,new(0,-1,SHA1.HashData(da)),0),"invalid match denied");passed++;
     }
     Console.WriteLine("MALFORMED_SINGLE_DONOR_PASS");
+    var currentLab=Path.Combine(root,"current-receipt");Directory.CreateDirectory(currentLab);
+    var digest=new string('a',64);
+    var pinned=new PublicBuildBinding(7,123,new Dictionary<uint,ulong>{{8,9},{10,11}});
+    CurrentUpdateReceipt.RequireAbsent(currentLab);CurrentUpdateReceipt.RequireCompatible(currentLab,pinned,digest);passed++;
+    CurrentUpdateReceipt.Begin(currentLab,pinned,digest);
+    string receiptPath=Path.Combine(currentLab,"current-update.json");
+    byte[] originalReceipt=File.ReadAllBytes(receiptPath);
+    CurrentUpdateReceipt.Begin(currentLab,new PublicBuildBinding(7,123,new Dictionary<uint,ulong>{{10,11},{8,9}}),digest.ToUpperInvariant());
+    Check(File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt),"idempotent canonical current receipt");passed++;
+    foreach(var variant in new[]{
+        new PublicBuildBinding(7,124,new Dictionary<uint,ulong>{{8,9},{10,11}}),
+        new PublicBuildBinding(8,123,new Dictionary<uint,ulong>{{8,9},{10,11}}),
+        new PublicBuildBinding(7,123,new Dictionary<uint,ulong>{{8,99},{10,11}}),
+        new PublicBuildBinding(7,123,new Dictionary<uint,ulong>{{8,9}})})
+    {
+        bool rejected=false;try{CurrentUpdateReceipt.Begin(currentLab,variant,digest);}catch(InvalidDataException){rejected=true;}
+        Check(rejected&&File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt),"different transaction preserves original");passed++;
+    }
+    bool wrongDigest=false;try{CurrentUpdateReceipt.RequirePresent(currentLab,pinned,new string('b',64));}catch(InvalidDataException){wrongDigest=true;}
+    Check(wrongDigest,"wrong original ACF binding rejected");passed++;
+    bool alternateMode=false;try{CurrentUpdateReceipt.RequireAbsent(currentLab);}catch(InvalidDataException){alternateMode=true;}
+    Check(alternateMode,"alternate operation denied while receipt present");passed++;
+    File.WriteAllText(receiptPath,"{}");
+    bool corruptReceipt=false;try{CurrentUpdateReceipt.Complete(currentLab,pinned,digest);}catch(InvalidDataException){corruptReceipt=true;}
+    Check(corruptReceipt&&File.ReadAllText(receiptPath)=="{}","corrupt receipt preserved");passed++;
+    File.WriteAllBytes(receiptPath,originalReceipt);
+    CurrentUpdateReceipt.Complete(currentLab,pinned,digest);CurrentUpdateReceipt.RequireAbsent(currentLab);
+    Check(!File.Exists(receiptPath),"matching completion removes receipt");passed++;
+    Directory.CreateDirectory(receiptPath);
+    bool directoryReceipt=false;try{CurrentUpdateReceipt.RequireAbsent(currentLab);}catch(InvalidDataException){directoryReceipt=true;}
+    Check(directoryReceipt,"directory receipt denied");passed++;
+    Directory.Delete(receiptPath);
+    bool missingReceipt=false;try{CurrentUpdateReceipt.Complete(currentLab,pinned,digest);}catch(InvalidDataException){missingReceipt=true;}
+    Check(missingReceipt,"missing completion denied");passed++;
+    Console.WriteLine("CURRENT_UPDATE_RECEIPT_PASS 12 cases");
+
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

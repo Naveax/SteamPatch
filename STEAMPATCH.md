@@ -1,4 +1,4 @@
-# SteamPatch V0.15 (experimental lab edition)
+# SteamPatch V0.16 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -147,6 +147,13 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Friend launcher adds small-game copy rehearsal and Resume using copied ACF receipt and ephemeral QR authentication. Actual account-holder QR approval and commercial-game access remain required. Unauthenticated public fixture acceptance is not commercial-game acceptance.
 - Local Windows suite 1982 PASS. New Linux hosted CI step creates a disposable 128 MiB ext4 loop image, tests kernel ENOSPC during the actual scoped writer, verifies pending receipt/handle cleanup and retries after freeing only its own filler. This new real-disk-full test is pending exact CI acceptance. No local elevation or host-disk filling was performed.
 - Live library writes, actual Steam client recognition, launch of a newly updated commercial game and the friend's original 300 GB installation remain unaccepted. Full rollback is not guaranteed by the low-space algorithm. No production claim.
+
+## V0.16 durable combined-update intent
+- A canonical current-update.json record binds the app, build, exact sorted depot/manifest map and original copied ACF SHA256. It is flushed and published before depot intents or payload writes, checked against fresh metadata on resume and immediately before handoff, and removed only after successful ACF replacement. Other app update modes and offline fixture handoff refuse an outstanding record. This is cooperative workspace integrity, not a signed or power-loss-proven transaction.
+- Windows local offline suite 1994 PASS: 12 additional intent tests cover canonical idempotence, changed build/app/manifest/depot set, wrong original digest, alternate mode, corrupt/directory/missing record and matching completion.
+- Actual integrated public CDN regression passed with a deliberately seeded incompatible intent, alternate-mode denial without payload/ACF mutation, matching persisted intent resume, original ACF backup, receipt cleanup and zero-download final verification. The seeded intent is a controlled restart fixture, not a real network disconnect. If the server advances to a different build during recovery, the current implementation preserves the intent and fails closed; automatic historical recovery is not implemented. A crash after ACF replacement but before intent deletion requires inspection.
+- V0.15 exact hosted Windows and Linux CI passed; Linux job 151159070213 recorded KERNEL_ENOSPC_OBSERVED and REAL_ENOSPC_RECOVERY_PASS remainingBefore=2322432 bytes=8388608 on a disposable ext4 image. Windows physical disk-full and actual commercial-game QR acceptance remain open.
+- No live game writes or real Steam manifest replacement. Account-holder QR approval remains necessary; existing small-game rehearsal copy is available.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
