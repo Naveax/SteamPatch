@@ -2,8 +2,9 @@
 // in file 'LICENSE', which is part of this source code package.
 
 // SteamPatch: single-file dependency scheduling, inspired by Swintec/steam-inplace-patcher.
-// Cycles are resolved by re-fetching a block rather than retaining an unbounded stash.
+// Cycles use a bounded stash; overflow falls back to CDN recovery.
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -17,6 +18,12 @@ namespace DepotDownloader
         internal record Block(long Offset, int Length, byte[] Hash);
         internal record Move(int Index, long Source);
 
+        internal static long RequiredGrowth(long existing, long target, bool sparse = false)
+        {
+            if (existing < 0 || target < 0) throw new InvalidDataException("Negative file length.");
+            return sparse ? target : Math.Max(0, target - existing);
+        }
+
         internal static void GuardPath(string root, string relative)
         {
             if (Path.IsPathRooted(relative)) throw new InvalidDataException("Rooted manifest path.");
@@ -27,7 +34,8 @@ namespace DepotDownloader
             if (!full.StartsWith(prefix, comparison) ||
                 Path.GetRelativePath(fullRoot, full).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                     .Any(p => p.Equals(".DepotDownloader", StringComparison.OrdinalIgnoreCase) ||
-                        p.Equals(".steampatch-lab", StringComparison.OrdinalIgnoreCase) || p.Contains(':')))
+                        p.Equals(".steampatch-lab", StringComparison.OrdinalIgnoreCase) ||
+                        p.Equals(".steampatch-lock", StringComparison.OrdinalIgnoreCase) || p.Contains(':')))
                 throw new InvalidDataException("Unsafe manifest path.");
             for (string p = full; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
             {
@@ -39,10 +47,17 @@ namespace DepotDownloader
         internal static bool Matches(FileStream f, Block b, long offset)
         {
             if (offset < 0 || offset > f.Length || b.Length > f.Length - offset) return false;
-            var data = new byte[b.Length];
-            f.Position = offset;
-            f.ReadExactly(data);
-            return SHA1.HashData(data).AsSpan().SequenceEqual(b.Hash);
+            var buffer = ArrayPool<byte>.Shared.Rent(b.Length);
+            try
+            {
+                var data = buffer.AsSpan(0, b.Length);
+                f.Position = offset;
+                f.ReadExactly(data);
+                Span<byte> hash = stackalloc byte[20];
+                SHA1.HashData(data, hash);
+                return hash.SequenceEqual(b.Hash);
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
 
         // Returns target indices needing network data. Every reused chunk is verified before writing.
@@ -102,25 +117,64 @@ namespace DepotDownloader
             if (f.Length < targetLength) f.SetLength(targetLength);
             var ready = new Queue<int>(degree.Where(x => x.Value == 0).Select(x => x.Key));
             var pending = new HashSet<int>(moves.Keys);
+            const int stashLimit = 8 * 1024 * 1024;
+            int stashBytes = 0;
+            var stash = new Dictionary<int, byte[]>();
+            var released = new HashSet<int>();
+            void Release(int id)
+            {
+                if (!released.Add(id)) return;
+                foreach (int j in edges[id])
+                    if (pending.Contains(j) && --degree[j] == 0) ready.Enqueue(j);
+            }
             while (pending.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
-                // Drop one local read in a cycle; fetch the target from CDN later.
-                bool fetch = ready.Count == 0;
-                int i = fetch ? pending.First() : ready.Dequeue();
+                if (ready.Count == 0)
+                {
+                    int cycle = pending.First(i => !released.Contains(i));
+                    var block = targets[cycle];
+                    if (block.Length <= stashLimit - stashBytes)
+                    {
+                        var data = new byte[block.Length];
+                        f.Position = moves[cycle].Source;
+                        f.ReadExactly(data);
+                        if (SHA1.HashData(data).AsSpan().SequenceEqual(block.Hash))
+                        {
+                            stash.Add(cycle, data);
+                            stashBytes += data.Length;
+                            Release(cycle);
+                            continue;
+                        }
+                    }
+                    pending.Remove(cycle);
+                    missing.Add(cycle);
+                    Release(cycle);
+                    continue;
+                }
+                int i = ready.Dequeue();
                 if (!pending.Remove(i)) continue;
                 var b = targets[i];
-                if (fetch) missing.Add(i);
+                if (stash.Remove(i, out var saved))
+                {
+                    stashBytes -= saved.Length;
+                    f.Position = b.Offset;
+                    f.Write(saved);
+                }
                 else
                 {
-                    var data = new byte[b.Length];
-                    f.Position = moves[i].Source;
-                    f.ReadExactly(data);
-                    if (!SHA1.HashData(data).AsSpan().SequenceEqual(b.Hash)) missing.Add(i);
-                    else { f.Position = b.Offset; f.Write(data); }
+                    var data = ArrayPool<byte>.Shared.Rent(b.Length);
+                    try
+                    {
+                        var bytes = data.AsSpan(0, b.Length);
+                        f.Position = moves[i].Source;
+                        f.ReadExactly(bytes);
+                        if (!SHA1.HashData(bytes).AsSpan().SequenceEqual(b.Hash)) missing.Add(i);
+                        else { f.Position = b.Offset; f.Write(bytes); }
+                    }
+                    finally { ArrayPool<byte>.Shared.Return(data); }
                 }
-                foreach (int j in edges[i])
-                    if (pending.Contains(j) && --degree[j] == 0) ready.Enqueue(j);
+                Release(i);
             }
             f.SetLength(targetLength);
             f.Flush(true);

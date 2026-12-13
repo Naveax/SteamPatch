@@ -759,9 +759,23 @@ namespace DepotDownloader
             DepotManifest oldManifest = null;
             DepotManifest newManifest = null;
             var configDir = Path.Combine(depot.InstallDir, CONFIG_DIR);
+            if (!Config.LowSpace && Directory.EnumerateFiles(configDir, "pending-*.json").Any())
+                throw new ContentDownloaderException("Resume the pending low-space transaction before changing modes.");
 
             var lastManifestId = INVALID_MANIFEST_ID;
-            DepotConfigStore.Instance.InstalledManifestIDs.TryGetValue(depot.DepotId, out lastManifestId);
+            if (!DepotConfigStore.Instance.InstalledManifestIDs.TryGetValue(depot.DepotId, out lastManifestId))
+                lastManifestId = INVALID_MANIFEST_ID;
+            if (Config.LowSpace)
+            {
+                var pending = PatchJournal.Read(configDir, depot.AppId, depot.DepotId, depot.ManifestId);
+                if (pending != null) lastManifestId = pending.Previous;
+                else if (lastManifestId == INVALID_MANIFEST_ID && Config.SteamSource != 0)
+                {
+                    var imported = SteamLibrary.ImportCached(Config.SteamSource, depot.DepotId, depot.DepotKey, configDir);
+                    if (imported != null) lastManifestId = imported.ManifestGID;
+                }
+                PatchJournal.Begin(configDir, new PatchReceipt(depot.AppId, depot.DepotId, depot.ManifestId, lastManifestId));
+            }
 
             // In case we have an early exit, this will force equiv of verifyall next run.
             DepotConfigStore.Instance.InstalledManifestIDs[depot.DepotId] = INVALID_MANIFEST_ID;
@@ -967,16 +981,40 @@ namespace DepotDownloader
             var files = depotFilesData.filteredFiles.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)).ToArray();
             var networkChunkQueue = new ConcurrentQueue<(FileStreamData fileStreamData, DepotManifest.FileData fileData, DepotManifest.ChunkData chunk)>();
 
+            if (Config.LowSpace)
+            {
+                long growth = 0;
+                foreach (var f in files)
+                {
+                    LowSpacePatch.GuardPath(depot.InstallDir, f.FileName);
+                    var info = new FileInfo(Path.Combine(depot.InstallDir, f.FileName));
+                    growth = checked(growth + LowSpacePatch.RequiredGrowth(info.Exists ? info.Length : 0,
+                        checked((long)f.TotalSize), info.Exists && (info.Attributes & FileAttributes.SparseFile) != 0));
+                }
+                const long reserve = 64L * 1024 * 1024;
+                long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(depot.InstallDir))).AvailableFreeSpace;
+                Console.WriteLine("Low-space preflight: growth {0} bytes, reserve {1}, free {2}", growth, reserve, free);
+                if (free < checked(growth + reserve)) throw new ContentDownloaderException("Insufficient free space for file growth and safety reserve.");
+            }
+            CrossFileIndex crossFile = null;
+            if (Config.LowSpace && depotFilesData.previousManifest != null)
+            {
+                var protectedNames = allFileNamesAllDepots.ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                crossFile = new CrossFileIndex(depot.InstallDir, depotFilesData.previousManifest.Files
+                    .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && !protectedNames.Contains(f.FileName))
+                    .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
+                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))));
+            }
             var parallelOptions = new ParallelOptions
             {
-                MaxDegreeOfParallelism = Config.MaxDownloads,
+                MaxDegreeOfParallelism = Config.LowSpace ? Math.Clamp(Config.MaxDownloads, 1, 8) : Config.MaxDownloads,
                 CancellationToken = cts.Token
             };
 
             await Parallel.ForEachAsync(files, parallelOptions, async (file, cancellationToken) =>
             {
                 await Task.Yield();
-                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue);
+                DownloadSteam3AsyncDepotFile(cts, downloadCounter, depotFilesData, file, networkChunkQueue, crossFile);
             });
 
             await Parallel.ForEachAsync(networkChunkQueue, parallelOptions, async (q, cancellationToken) =>
@@ -1030,6 +1068,8 @@ namespace DepotDownloader
 
             DepotConfigStore.Instance.InstalledManifestIDs[depot.DepotId] = depot.ManifestId;
             DepotConfigStore.Save();
+            if (Config.LowSpace)
+                PatchJournal.Complete(Path.Combine(depot.InstallDir, CONFIG_DIR), depot.AppId, depot.DepotId, depot.ManifestId);
 
             Console.WriteLine("Depot {0} - Downloaded {1} bytes ({2} bytes uncompressed)", depot.DepotId, depotCounter.depotBytesCompressed, depotCounter.depotBytesUncompressed);
         }
@@ -1039,7 +1079,7 @@ namespace DepotDownloader
             GlobalDownloadCounter downloadCounter,
             DepotFilesData depotFilesData,
             DepotManifest.FileData file,
-            ConcurrentQueue<(FileStreamData, DepotManifest.FileData, DepotManifest.ChunkData)> networkChunkQueue)
+            ConcurrentQueue<(FileStreamData, DepotManifest.FileData, DepotManifest.ChunkData)> networkChunkQueue, CrossFileIndex crossFile)
         {
             cts.Token.ThrowIfCancellationRequested();
 
@@ -1076,6 +1116,19 @@ namespace DepotDownloader
                 var previous = oldManifestFile == null ? [] : oldManifestFile.Chunks.Select(c => new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)).ToArray();
                 using var stream = File.Open(fileFinalPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 var missing = LowSpacePatch.Prepare(stream, checked((long)file.TotalSize), target, previous, cts.Token);
+                if (crossFile != null)
+                {
+                    var unresolved = new List<int>();
+                    foreach (int i in missing)
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        var data = crossFile.TryRead(target[i]);
+                        if (data == null) unresolved.Add(i);
+                        else { stream.Position = target[i].Offset; stream.Write(data); }
+                    }
+                    stream.Flush(true);
+                    missing = unresolved;
+                }
                 neededChunks = missing.Select(i => chunks[i]).ToList();
                 var reused = file.TotalSize - (ulong)neededChunks.Sum(c => (long)c.UncompressedLength);
                 lock (depotDownloadCounter) depotDownloadCounter.sizeDownloaded += reused;

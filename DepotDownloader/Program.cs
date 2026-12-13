@@ -21,6 +21,12 @@ namespace DepotDownloader
 
         static async Task<int> Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--list-installed")
+            {
+                if (args.Length > 2) return 1;
+                return SteamLibrary.List(args.Length == 2 ? args[1] : SteamLibrary.DefaultRoot());
+            }
+
             if (args.Length == 0)
             {
                 PrintVersion();
@@ -136,8 +142,15 @@ namespace DepotDownloader
 
             ContentDownloader.Config.InstallDirectory = GetParameter<string>(args, "-dir");
             ContentDownloader.Config.LowSpace = HasParameter(args, "-low-space");
+            ContentDownloader.Config.SteamSource = GetParameter<uint>(args, "-steam-source", 0);
+
             if (ContentDownloader.Config.LowSpace)
             {
+                if (ContentDownloader.Config.UsingFileList || ContentDownloader.Config.DownloadManifestOnly)
+                {
+                    Console.Error.WriteLine("Low-space transactions require a complete depot, without -filelist or -manifest-only.");
+                    return 1;
+                }
                 var dir = ContentDownloader.Config.InstallDirectory;
                 if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) ||
                     !File.Exists(Path.Combine(dir, ".steampatch-lab")) ||
@@ -149,6 +162,16 @@ namespace DepotDownloader
                 }
             }
 
+            if (ContentDownloader.Config.LowSpace)
+            {
+                LowSpacePatch.GuardPath(ContentDownloader.Config.InstallDirectory, "steampatch-probe");
+                var lockPath = Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lock");
+                if (File.Exists(lockPath) && (File.GetAttributes(lockPath) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Unsafe lock path.");
+            }
+            using var patchLock = !string.IsNullOrWhiteSpace(ContentDownloader.Config.InstallDirectory) &&
+                File.Exists(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lab"))
+                ? File.Open(Path.Combine(ContentDownloader.Config.InstallDirectory, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None) : null;
             ContentDownloader.Config.VerifyAll = HasParameter(args, "-verify-all") || HasParameter(args, "-verify_all") || HasParameter(args, "-validate");
 
             if (HasParameter(args, "-use-lancache"))
@@ -541,7 +564,7 @@ namespace DepotDownloader
         static void PrintVersion(bool printExtra = false)
         {
             var version = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
-            Console.WriteLine($"DepotDownloader v{version}");
+            Console.WriteLine($"SteamPatch v{version} (based on DepotDownloader)");
 
             if (!printExtra)
             {

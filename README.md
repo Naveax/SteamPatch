@@ -1,3 +1,7 @@
+# SteamPatch (experimental)
+
+See [SteamPatch documentation](STEAMPATCH.md) for the low-space engine, isolated lab usage, tests and release limitations. The original DepotDownloader documentation follows.
+
 DepotDownloader
 ===============
 

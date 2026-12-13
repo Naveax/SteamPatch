@@ -1,6 +1,29 @@
 using System.Security.Cryptography;
 using DepotDownloader;
 
+if (args.Length == 2 && args[0] == "--large-sparse")
+{
+    const int block = 4 * 1024 * 1024;
+    const long length = 300L * 1024 * 1024 * 1024;
+    var zero = new byte[block];
+    var sha = SHA1.HashData(zero);
+    var old = Enumerable.Range(0, checked((int)(length / block))).Select(i => new LowSpacePatch.Block((long)i * block, block, sha)).ToArray();
+    var target = old.ToArray();
+    int last = target.Length - 1;
+    byte[] changed = new byte[block]; new Random(891).NextBytes(changed);
+    target[last] = target[last] with { Hash = SHA1.HashData(changed) };
+    var timer = System.Diagnostics.Stopwatch.StartNew();
+    using var f = File.Open(args[1], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    if ((File.GetAttributes(args[1]) & FileAttributes.SparseFile) == 0) throw new Exception("Not a sparse file");
+    f.SetLength(length);
+    Console.WriteLine($"SPARSE_SCAN_BEGIN length={f.Length}");
+    var missing = LowSpacePatch.Prepare(f, length, target, old, default);
+    if (!missing.SequenceEqual(new[]{last})) throw new Exception("Large plan mismatch");
+    f.Position = target[last].Offset; f.Write(changed); f.Flush(true);
+    if (!LowSpacePatch.Matches(f,target[last],target[last].Offset) || f.Length != length) throw new Exception("Large target mismatch");
+    Console.WriteLine($"SPARSE_PASS length={length} changed={block} seconds={timer.Elapsed.TotalSeconds:F3}");
+    return;
+}
 var rng = new Random(83921);
 var root = Path.Combine(Path.GetTempPath(), "SteamPatch-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -90,6 +113,33 @@ try
     Check(Directory.EnumerateFiles(root).Count()==3,"no extra staging files");
     passed++;
     Console.WriteLine($"256 MiB disk test: 2 MiB fetched; 254 MiB reused; {watch.Elapsed.TotalSeconds:F3}s including second full verification; no staging file");
+    var journal = Path.Combine(root,"journal");
+    Directory.CreateDirectory(journal);
+    var receipt = new PatchReceipt(100,200,300,299);
+    PatchJournal.Begin(journal,receipt);
+    Check(PatchJournal.Read(journal,100,200,300)==receipt,"journal durable read"); passed++;
+    PatchJournal.Begin(journal,receipt);
+    Check(Directory.GetFiles(journal).Length==1,"idempotent begin"); passed++;
+    bool wrong=false;
+    try { PatchJournal.Read(journal,100,200,301); } catch(InvalidDataException){wrong=true;}
+    Check(wrong,"wrong manifest refused"); passed++;
+    PatchJournal.Complete(journal,100,200,300);
+    Check(PatchJournal.Read(journal,100,200,300)==null,"journal complete"); passed++;
+    File.WriteAllText(Path.Combine(journal,"pending-200.json"),"{");
+    bool malformed=false;
+    try { PatchJournal.Read(journal,100,200,300); } catch(System.Text.Json.JsonException){malformed=true;}
+    Check(malformed,"corrupt journal refused"); passed++;
+    File.WriteAllBytes(Path.Combine(root,"old-source.bin"),a);
+    var sourceBlock = new LowSpacePatch.Block(0,a.Length,SHA1.HashData(a));
+    var index = new CrossFileIndex(root,[new("old-source.bin",sourceBlock)]);
+    Check(index.TryRead(sourceBlock).SequenceEqual(a),"cross-file reuse"); passed++;
+    File.WriteAllBytes(Path.Combine(root,"old-source.bin"),b);
+    Check(index.TryRead(sourceBlock)==null,"corrupt cross-file source rejected"); passed++;
+    Check(index.TryRead(new(0,b.Length,SHA1.HashData(b)))==null,"unknown cross-file source"); passed++;
+    Check(LowSpacePatch.RequiredGrowth(100,120)==20,"growth"); passed++;
+    Check(LowSpacePatch.RequiredGrowth(120,100)==0,"shrink"); passed++;
+    Check(LowSpacePatch.RequiredGrowth(100,100,true)==100,"sparse conservative growth"); passed++;
+    Check(LowSpacePatch.RequiredGrowth(0,300L*1024*1024*1024)==300L*1024*1024*1024,"64-bit growth"); passed++;
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

@@ -1,0 +1,52 @@
+// This file is subject to the terms and conditions defined
+// in file 'LICENSE', which is part of this source code package.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+
+namespace DepotDownloader
+{
+    internal sealed class CrossFileIndex
+    {
+        internal record Source(string Name, LowSpacePatch.Block Block);
+        readonly string root;
+        readonly Dictionary<string, List<Source>> entries = new();
+
+        internal CrossFileIndex(string root, IEnumerable<Source> sources)
+        {
+            this.root = root;
+            foreach (var source in sources)
+            {
+                LowSpacePatch.GuardPath(root, source.Name);
+                if (!File.Exists(Path.Combine(root, source.Name))) continue;
+                var hash = Convert.ToHexString(source.Block.Hash);
+                if (!entries.TryGetValue(hash, out var matches)) entries[hash] = matches = new();
+                matches.Add(source);
+            }
+        }
+
+        internal byte[] TryRead(LowSpacePatch.Block target)
+        {
+            if (!entries.TryGetValue(Convert.ToHexString(target.Hash), out var matches)) return null;
+            foreach (var source in matches)
+            {
+                if (source.Block.Length != target.Length) continue;
+                try
+                {
+                    LowSpacePatch.GuardPath(root, source.Name);
+                    using var stream = File.Open(Path.Combine(root, source.Name), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (source.Block.Offset < 0 || source.Block.Offset > stream.Length ||
+                        target.Length > stream.Length - source.Block.Offset) continue;
+                    var data = new byte[target.Length];
+                    stream.Position = source.Block.Offset;
+                    stream.ReadExactly(data);
+                    if (SHA1.HashData(data).AsSpan().SequenceEqual(target.Hash)) return data;
+                }
+                catch (IOException) { } // unavailable or corrupt sources are fetched from CDN
+            }
+            return null;
+        }
+    }
+}

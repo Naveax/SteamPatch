@@ -1,0 +1,32 @@
+name: SteamPatch acceptance
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: steampatch-${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.x'
+      - name: Release build
+        run: dotnet build DepotDownloader.sln -c Release --nologo -warnaserror
+      - name: Offline regression suite
+        run: dotnet run --project SteamPatch.Tests -c Release
+      - name: Windows GUI construction smoke test
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./gui/SteamPatch.ps1 -SelfTest

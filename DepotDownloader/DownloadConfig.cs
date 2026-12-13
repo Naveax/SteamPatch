@@ -23,6 +23,7 @@ namespace DepotDownloader
 
         public bool VerifyAll { get; set; }
         public bool LowSpace { get; set; }
+        public uint SteamSource { get; set; }
 
         public int MaxDownloads { get; set; }
 
