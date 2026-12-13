@@ -29,6 +29,7 @@ namespace DepotDownloader
             using var patchLock = File.Open(Path.Combine(root, ".steampatch-lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             LowSpacePatch.RequireSingleLink(patchLock);
             CurrentUpdateReceipt.RequireAbsent(meta);
+            LabOverlay.RequireAbsent(meta);
             if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
             return FinalizeLockedAsync(root, app, build, expected, null, null).GetAwaiter().GetResult();
         }
@@ -94,36 +95,35 @@ namespace DepotDownloader
                     throw new InvalidDataException("Invalid or duplicate installed depot.");
             if (!requested.SetEquals(installed.Keys) || (fresh != null && !requested.SetEquals(fresh.Keys)))
                 throw new InvalidDataException("Complete exact depot set required.");
-            var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            ulong total = 0;
+            var manifests = new Dictionary<uint, DepotManifest>();
             foreach (var entry in state["InstalledDepots"].Children)
             {
                 uint id = uint.Parse(entry.Name);
                 ulong gid = installed[id];
-                if (gid == 0 || gid == ulong.MaxValue) throw new InvalidDataException("Invalid target manifest.");
-                LowSpacePatch.GuardMetadata(Path.Combine(meta, $"{id}_{gid}.manifest"));
-                LowSpacePatch.GuardMetadata(Path.Combine(meta, $"{id}_{gid}.manifest.sha"));
-                if (entry["manifest"] == KeyValue.Invalid || entry["size"] == KeyValue.Invalid)
-                    throw new InvalidDataException("Incomplete original depot metadata.");
+                if (gid == 0 || gid == ulong.MaxValue || entry["manifest"] == KeyValue.Invalid || entry["size"] == KeyValue.Invalid)
+                    throw new InvalidDataException("Invalid target depot metadata.");
                 var manifest = fresh == null ? Util.LoadManifestFromFile(meta, id, gid, true) : fresh[id];
-                if (manifest == null || manifest.DepotID != id || manifest.ManifestGID != gid || manifest.FilenamesEncrypted)
-                    throw new InvalidDataException("Target manifest unavailable or mismatched.");
-                ulong size = 0;
-                foreach (var f in manifest.Files)
-                {
-                    if (f.Flags.HasFlag(EDepotFileFlag.Directory)) continue;
-                    LowSpacePatch.GuardPath(root, f.FileName);
-                    if (!paths.Add(Path.GetFullPath(Path.Combine(root, f.FileName))))
-                        throw new InvalidDataException("Overlapping depot files require explicit ownership resolution.");
-                    using var stream = File.Open(Path.Combine(root, f.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
-                    LowSpacePatch.RequireSingleLink(stream);
-                    if ((ulong)stream.Length != f.TotalSize || !SHA1.HashData(stream).AsSpan().SequenceEqual(f.FileHash))
-                        throw new InvalidDataException("Final file verification failed: " + f.FileName);
-                    size = checked(size + f.TotalSize);
-                }
-                total = checked(total + size);
-                entry["manifest"].Value = gid.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                entry["size"].Value = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                PatchPlanning.ValidateManifest(manifest, id, gid);
+                manifests.Add(id, manifest);
+            }
+            var selection = LabOverlay.Resolve(root, app, build, original, manifests, ContentDownloader.Config.UpdateCurrentLab);
+            if (ContentDownloader.Config.UpdateCurrentLab) LabOverlay.Bind(meta, selection, false);
+            foreach (var choice in selection.Files)
+            {
+                var f = choice.File;
+                if (f.Flags.HasFlag(EDepotFileFlag.Directory)) continue;
+                LowSpacePatch.GuardPath(root, f.FileName);
+                using var stream = File.Open(Path.Combine(root, f.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
+                LowSpacePatch.RequireSingleLink(stream);
+                if ((ulong)stream.Length != f.TotalSize || !SHA1.HashData(stream).AsSpan().SequenceEqual(f.FileHash))
+                    throw new InvalidDataException("Final file verification failed: " + f.FileName);
+            }
+            ulong total = selection.Bytes;
+            foreach (var entry in state["InstalledDepots"].Children)
+            {
+                var manifest = manifests[uint.Parse(entry.Name)];
+                entry["manifest"].Value = manifest.ManifestGID.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                entry["size"].Value = LabOverlay.FullSize(manifest).ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
             void Set(string name, string value)
             {

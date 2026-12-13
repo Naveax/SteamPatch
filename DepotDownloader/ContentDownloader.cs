@@ -469,6 +469,7 @@ namespace DepotDownloader
             {
                 var meta = Path.Combine(configPath, CONFIG_DIR);
                 CurrentUpdateReceipt.RequireAbsent(meta);
+                LabOverlay.RequireAbsent(meta);
                 if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
             }
             DepotConfigStore.LoadFromFile(Path.Combine(configPath, CONFIG_DIR, "depot.config"));
@@ -770,6 +771,24 @@ namespace DepotDownloader
                 var root = Config.InstallDirectory;
                 PatchJournal.RequireCompatibleSet(Path.Combine(root, CONFIG_DIR),
                     depotsToDownload.Select(d => new PatchReceipt(d.depotDownloadInfo.AppId, d.depotDownloadInfo.DepotId, d.depotDownloadInfo.ManifestId, d.previousId)));
+                LabOverlay.Selection overlay = null;
+                if (Config.UpdateCurrentLab)
+                {
+                    var binding = Config.CurrentHandoffBinding;
+                    var original = HandoffCommit.ReadProtected(Path.Combine(root, CONFIG_DIR, $"appmanifest_{binding.App}.acf"));
+                    if (!Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(original)).Equals(Config.CurrentHandoffDigest, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Original ACF digest mismatch.");
+                    overlay = LabOverlay.Resolve(root, binding.App, binding.Build, original, depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest), true);
+                    if (overlay.Overlay)
+                    {
+                        foreach (var d in depotsToDownload)
+                        {
+                            var selected = overlay.Files.Where(c => c.Depot == d.depotDownloadInfo.DepotId).Select(c => c.File).ToHashSet();
+                            d.filteredFiles.RemoveAll(f => !selected.Contains(f));
+                        }
+                        LabOverlay.Report(overlay);
+                    }
+                }
                 var all = depotsToDownload.SelectMany(d => d.filteredFiles).ToArray();
                 var scanRoot = Config.PlanOnly && Config.PlanSourceDirectory != null ? Config.PlanSourceDirectory : root;
                 PatchPlanning.ValidatePaths(scanRoot, all);
@@ -846,7 +865,10 @@ namespace DepotDownloader
                         if (File.Exists(staged)) throw new ContentDownloaderException("Existing staging copy must be recovered before low-space mode.");
                     }
                 if (Config.UpdateCurrentLab)
+                {
+                    LabOverlay.Bind(Path.Combine(root, CONFIG_DIR), overlay, true);
                     CurrentUpdateReceipt.Begin(Path.Combine(root, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
+                }
                 foreach (var d in depotsToDownload)
                 {
                     var info = d.depotDownloadInfo;
@@ -873,7 +895,7 @@ namespace DepotDownloader
 
             // If we're about to write all the files to the same directory, we will need to first de-duplicate any files by path
             // This is in last-depot-wins order, from Steam or the list of depots supplied by the user
-            if (!string.IsNullOrWhiteSpace(Config.InstallDirectory) && depotsToDownload.Count > 0)
+            if (!Config.LowSpace && !string.IsNullOrWhiteSpace(Config.InstallDirectory) && depotsToDownload.Count > 0)
             {
                 var claimedFileNames = new HashSet<string>();
 

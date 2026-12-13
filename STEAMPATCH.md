@@ -1,4 +1,4 @@
-# SteamPatch V0.22 (experimental lab edition)
+# SteamPatch V0.23 (experimental lab edition)
 
 SteamPatch extends SteamRE/DepotDownloader with a low-space in-place patch engine. All game access remains subject to Steam's normal ownership and authorization checks.
 
@@ -193,6 +193,12 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows-only live preflight holds the original ACF open read-only with FileShare.None for the bounded inspection. LiveUseProbe enumerates at most 250,000 entries, rejects unsafe paths and hard links, probes every file with an exclusive read handle, and checks Steam client absence at the start, every 128 entries, and end. No writes or directory creation. Handles are released individually; this is not persistent ownership of all game files or a guarantee against future client restart. Unsupported platforms fail closed.
 - Actual Stick Fight installation: 458 files, 12 directories, 398,546,365 bytes, matching original ACF digest and two installed depots. Steam was gracefully stopped after checking observed active games and download staging, then restarted. Read-only readiness accepted; MutationAuthorized=false.
 - Local Windows suite 2013 PASS, 5 new cases: inventory, busy file rejection, bounded traversal, simulated client restart checkpoint rejection, and preserved bytes/handle cleanup. Prior V0.21 exact Windows/Linux CI passed. Commercial account repair remains pending user QR approval. No live update authorization.
+
+## V0.23 exact installed overlay repair
+- Real Stick Fight QR authentication and both depot accesses succeeded on V0.22. The genuine manifests contain overlapping file paths, including 192 identical and 261 conflicting content groups. The original installed payload matched depot 674945 for every conflicting group; no missing or ambiguous payload files.
+- LabOverlay selects a single file per canonical path using SHA1/size evidence from the intact, uniquely installed source. Conflicting overlays are allowed only for the exact original build, depot set, manifest IDs, full per-depot sizes and ACF SHA256; a changed target is rejected. Selected owners are pinned in a local overlay receipt before mutation, checked at handoff and offline audit. Alternate update modes are denied when an overlay receipt exists. Full per-depot sizes and unique physical payload size are distinct. This is not generic Steam precedence inference or signed evidence.
+- Actual cached commercial manifest check: 457 unique manifest files, 398,482,385 bytes; one positive and three denied read-only cases (wrong ACF hash, changed source binding, bad manifest sidecar). Original game not modified. Integrated public single-depot historical-to-current update and offline audit regression passed.
+- Actual authenticated multi-depot repair with the new engine still requires a fresh account-holder QR approval. Live library writes and client launch acceptance remain disabled.
 
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

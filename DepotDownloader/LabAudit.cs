@@ -84,36 +84,27 @@ namespace DepotDownloader
             if (installed == null || !depots.Keys.ToHashSet().SetEquals(installed.Keys) ||
                 depots.Any(d => installed[d.Key] != d.Value.Manifest))
                 throw new InvalidDataException("ACF and installed depot config mismatch.");
-            var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            ulong total = 0;
+            var manifests = new Dictionary<uint, DepotManifest>();
             foreach (var (id, info) in depots)
             {
-                string name = Path.Combine(meta, $"{id}_{info.Manifest}.manifest");
-                LowSpacePatch.GuardMetadata(name);
-                var expected = HandoffCommit.ReadProtected(name + ".sha");
-                using var stream = File.Open(name, FileMode.Open, FileAccess.Read, FileShare.Read);
-                LowSpacePatch.RequireSingleLink(stream);
-                if (stream.Length > 128L * 1024 * 1024 || expected.Length != 20 ||
-                    !SHA1.HashData(stream).AsSpan().SequenceEqual(expected))
-                    throw new InvalidDataException("Cached manifest checksum or size invalid.");
-                stream.Position = 0;
-                var manifest = DepotManifest.Deserialize(stream);
-                PatchPlanning.ValidateManifest(manifest, id, info.Manifest);
-                PatchPlanning.ValidatePaths(root, manifest.Files);
-                ulong size = 0;
-                foreach (var file in manifest.Files)
-                {
-                    if (file.Flags.HasFlag(EDepotFileFlag.Directory)) continue;
-                    var path = Path.GetFullPath(Path.Combine(root, file.FileName));
-                    if (!paths.Add(path)) throw new InvalidDataException("Overlapping depot payload.");
-                    using var payload = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    LowSpacePatch.RequireSingleLink(payload);
-                    if ((ulong)payload.Length != file.TotalSize || !SHA1.HashData(payload).AsSpan().SequenceEqual(file.FileHash))
-                        throw new InvalidDataException("Audit payload mismatch: " + file.FileName);
-                    size = checked(size + file.TotalSize);
-                }
-                if (size != info.Size) throw new InvalidDataException("ACF depot size mismatch.");
-                total = checked(total + size);
+                var manifest = LabOverlay.ReadCached(meta, id, info.Manifest);
+                if (LabOverlay.FullSize(manifest) != info.Size) throw new InvalidDataException("ACF depot size mismatch.");
+                manifests.Add(id, manifest);
+            }
+            var selection = LabOverlay.Resolve(root, app, build, old, manifests, true);
+            LabOverlay.Bind(meta, selection, false);
+            var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            ulong total = selection.Bytes;
+            foreach (var choice in selection.Files)
+            {
+                var file = choice.File;
+                if (file.Flags.HasFlag(EDepotFileFlag.Directory)) continue;
+                var path = Path.GetFullPath(Path.Combine(root, file.FileName));
+                if (!paths.Add(path)) throw new InvalidDataException("Overlapping selected payload.");
+                using var payload = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                LowSpacePatch.RequireSingleLink(payload);
+                if ((ulong)payload.Length != file.TotalSize || !SHA1.HashData(payload).AsSpan().SequenceEqual(file.FileHash))
+                    throw new InvalidDataException("Audit payload mismatch: " + file.FileName);
             }
             if (total != Number(state, "SizeOnDisk") ||
                 !HandoffCommit.ReadProtected(acf).AsSpan().SequenceEqual(current) ||

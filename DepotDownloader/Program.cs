@@ -27,6 +27,12 @@ namespace DepotDownloader
                 try { return LabAudit.Verify(args[1], auditApp, args[3]); }
                 catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length > 0 && args[0] == "--lab-check-overlay")
+            {
+                if (args.Length != 4 || !uint.TryParse(args[2], out var overlayApp) || overlayApp == 0) return 1;
+                try { return LabOverlay.Inspect(args[1], overlayApp, args[3]); }
+                catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--live-preflight")
             {
                 if (args.Length != 2 || !uint.TryParse(args[1], out var inspectApp) || inspectApp == 0) return 1;
@@ -258,6 +264,7 @@ namespace DepotDownloader
                     {
                         var meta = Path.Combine(ContentDownloader.Config.InstallDirectory, ".DepotDownloader");
                         CurrentUpdateReceipt.RequireAbsent(meta);
+                        LabOverlay.RequireAbsent(meta);
                         if (HandoffWitness.IsPresent(meta)) throw new InvalidDataException("Pending handoff witness; recover it first.");
                     }
                     catch (Exception e) when (e is IOException || e is InvalidDataException) { Console.Error.WriteLine(e.Message); return 1; }
