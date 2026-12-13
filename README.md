@@ -1,6 +1,34 @@
-# SteamPatch (experimental)
+# SteamPatch
 
-See [SteamPatch documentation](STEAMPATCH.md) for the low-space engine, isolated lab usage, tests and release limitations. The original DepotDownloader documentation follows.
+Experimental low-space Steam content planning, repair and isolated-copy updating for Windows.
+
+[Download SteamPatch v0.24.0](https://github.com/Naveax/SteamPatch/releases/tag/v0.24.0)
+
+## Quick start
+
+Download **SteamPatch.exe** from the release, then run it on Windows x64. The desktop app includes its .NET runtime; no PowerShell launcher or separate installer is required.
+
+- Discover installed Steam games, search the library and inspect free disk space.
+- Scan a selected game using Steam Guard QR login to compare depot manifests and estimate the required download and extra disk space.
+- Update or repair a separate verified copy of an eligible game (maximum 2 GiB), resume an interrupted copy operation, and audit the completed copy.
+- Open Steam's download manager for normal Steam updates.
+
+**Experimental prerelease:** permanent in-place updates of live Steam installations are not enabled. A changed build with unresolved overlapping depot ownership is rejected. Do not treat this version as a solution to an arbitrarily large game's disk-space shortage. No account credentials need to be stored.
+
+## Build the single executable
+
+Requires .NET 10 SDK on Windows.
+
+```powershell
+dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -r win-x64 --self-contained true -p:SteamPatchDesktop=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o dist
+```
+
+The portable console build remains available. See [technical documentation and acceptance scope](STEAMPATCH.md). SteamPatch is an independent GPL-2.0 project based on [SteamRE/DepotDownloader](https://github.com/SteamRE/DepotDownloader), not affiliated with Valve. Original copyright and license notices are retained.
+
+## License and upstream documentation
+
+[GPL-2.0 license](LICENSE). Original DepotDownloader documentation follows.
+
 
 DepotDownloader
 ===============
