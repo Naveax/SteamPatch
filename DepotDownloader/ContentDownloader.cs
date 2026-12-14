@@ -842,15 +842,13 @@ namespace DepotDownloader
                 {
                     var manifests = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
                     var app = depotsToDownload[0].depotDownloadInfo.AppId;
-                    if (Config.PlanInstalledDepots.Count != manifests.Count ||
-                        manifests.Any(m => !Config.PlanInstalledDepots.TryGetValue(m.Key, out var gid) || gid != m.Value.ManifestGID) ||
-                        depotsToDownload.Any(d => d.depotDownloadInfo.AppId != app || !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                    if (depotsToDownload.Any(d => d.depotDownloadInfo.AppId != app || !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidDataException("Overlay update requires independently established target ownership.");
                     var installed = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => g.AppId == app && Directory.Exists(g.Directory)).ToArray();
                     if (installed.Length != 1 || !string.Equals(installed[0].Directory, Config.PlanSourceDirectory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                         throw new InvalidDataException("Original Steam installation differs from plan.");
                     var original = HandoffCommit.ReadProtected(Path.Combine(installed[0].Library, "steamapps", $"appmanifest_{app}.acf"));
-                    overlay = LabOverlay.Resolve(root, app, Config.PlanInstalledBuild, original, manifests, true);
+                    overlay = LabOverlay.Resolve(root, app, Config.PlanResolvedTarget.Build, original, manifests, true);
                 }
                 if (overlay?.Overlay == true)
                 {

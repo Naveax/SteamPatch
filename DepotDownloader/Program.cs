@@ -70,6 +70,7 @@ namespace DepotDownloader
                 catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
             }
             if (args.Length == 1 && args[0] == "--native-steam-selftest") return await NativeSteamUpdate.SelfTest();
+            if (args.Length == 1 && args[0] == "--overlay-equivalence-selftest") return LabOverlay.EquivalenceSelfTest();
             if (args.Length == 1 && args[0] == "--steam-lifecycle")
                 return SteamLifecycleStatus.Report(SteamLibrary.DefaultRoot());
             if (args.Length == 2 && args[0] == "--steam-lifecycle-fixture")

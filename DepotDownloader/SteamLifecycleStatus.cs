@@ -14,7 +14,9 @@ namespace DepotDownloader
     internal static class SteamLifecycleStatus
     {
         internal record Result(bool ClientRunning, int Libraries, int Installations, int PendingTransfers,
-            int StagingEntries, int RecoveryEntries, int UnreadableEntries, bool InventoryCertain, bool MayRequestShutdown, bool MutationAuthorized);
+            int StagingEntries, int RecoveryEntries, int UnreadableEntries, bool InventoryCertain, bool MayRequestShutdown, bool MutationAuthorized,
+            Blocker[] Blockers);
+        internal record Blocker(uint? App, string Kind, ulong? Flags = null, ulong? DownloadRemaining = null, ulong? StageRemaining = null);
         static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         static bool Present(string path)
         {
@@ -50,6 +52,8 @@ namespace DepotDownloader
             clientRunning ??= Running;
             bool active = clientRunning(), certain = true;
             int transfers = 0, staging = 0, recovery = 0, installations = 0, unreadable = 0;
+            var blockers = new List<Blocker>();
+            void Note(Blocker b) { if (blockers.Count < 1000) blockers.Add(b); }
             var libs = new HashSet<string>(Comparer) { Path.GetFullPath(steamRoot) };
             var index = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
             try
@@ -72,7 +76,12 @@ namespace DepotDownloader
                 {
                     var apps = Path.Combine(lib, "steamapps");
                     if (!Present(apps) || !Directory.Exists(apps)) { certain = false; continue; }
-                    foreach (string name in new[] { "downloading", "temp", "staging" }) staging = checked(staging + CountEntries(Path.Combine(apps, name)));
+                    foreach (string name in new[] { "downloading", "temp", "staging" })
+                    {
+                        var count = CountEntries(Path.Combine(apps, name));
+                        staging = checked(staging + count);
+                        if (count > 0) Note(new(null, "staging-" + name));
+                    }
                     foreach (string file in Directory.EnumerateFiles(apps, "appmanifest_*.acf"))
                     {
                         if (++installations > 100000) throw new InvalidDataException("Inventory limit.");
@@ -87,8 +96,14 @@ namespace DepotDownloader
                                 !uint.TryParse(state["appid"].Value, out var app) || app == 0 || !seen.Add(app) ||
                                 !Path.GetFileName(file).Equals($"appmanifest_{app}.acf", StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Ambiguous installed app.");
-                            if (Pending(Number(state, "StateFlags"), Number(state, "BytesToDownload", true), Number(state, "BytesDownloaded", true),
-                                Number(state, "BytesToStage", true), Number(state, "BytesStaged", true), Number(state, "StagingSize", true))) transfers++;
+                            ulong flags = Number(state, "StateFlags"), download = Number(state, "BytesToDownload", true),
+                                downloaded = Number(state, "BytesDownloaded", true), stage = Number(state, "BytesToStage", true),
+                                staged = Number(state, "BytesStaged", true), stagingSize = Number(state, "StagingSize", true);
+                            if (Pending(flags, download, downloaded, stage, staged, stagingSize))
+                            {
+                                transfers++;
+                                Note(new(app, "pending", flags, download >= downloaded ? download - downloaded : null, stage >= staged ? stage - staged : null));
+                            }
                             string folder = state["installdir"].Value;
                             if (string.IsNullOrWhiteSpace(folder) || folder is "." or ".." || folder.IndexOfAny(new[] { '/', '\\', ':' }) >= 0)
                                 throw new InvalidDataException("Invalid installed folder.");
@@ -98,7 +113,12 @@ namespace DepotDownloader
                             if (!HandoffCommit.ReadProtected(file).AsSpan().SequenceEqual(data)) certain = false;
                         }
                         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
-                        { certain = false; unreadable++; }
+                        {
+                            certain = false; unreadable++;
+                            string name = Path.GetFileNameWithoutExtension(file);
+                            uint? app = uint.TryParse(name["appmanifest_".Length..], out var parsed) ? parsed : null;
+                            Note(new(app, e is InvalidDataException ? "invalid-manifest" : e is UnauthorizedAccessException ? "access-denied" : "read-error"));
+                        }
                     }
                 }
             }
@@ -106,7 +126,7 @@ namespace DepotDownloader
             bool finalActive = clientRunning();
             if (active != finalActive) certain = false;
             return new(finalActive, libs.Count, installations, transfers, staging, recovery, unreadable, certain,
-                finalActive && certain && transfers == 0 && staging == 0 && recovery == 0, false);
+                finalActive && certain && transfers == 0 && staging == 0 && recovery == 0, false, blockers.ToArray());
         }
         internal static int Report(string root)
         {

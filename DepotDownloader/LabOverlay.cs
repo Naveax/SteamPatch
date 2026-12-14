@@ -43,12 +43,22 @@ namespace DepotDownloader
                 PatchPlanning.ValidateManifest(m, id, m.ManifestGID);
                 PatchPlanning.ValidatePaths(root, m.Files);
             }
-            var groups = manifests.SelectMany(m => m.Value.Files.Select(f => new Choice(m.Key, f)))
-                .GroupBy(c => PathKey(root, c.File.FileName), Comparer).OrderBy(g => g.Key, Comparer).ToArray();
+            return ResolveChoices(root, app, build, original, manifests,
+                manifests.SelectMany(m => m.Value.Files.Select(f => new Choice(m.Key, f))), allowOverlay);
+        }
+        static Selection ResolveChoices(string root, uint app, ulong build, byte[] original,
+            IReadOnlyDictionary<uint, DepotManifest> manifests, IEnumerable<Choice> choices, bool allowOverlay)
+        {
+            var groups = choices.GroupBy(c => PathKey(root, c.File.FileName), Comparer).OrderBy(g => g.Key, Comparer).ToArray();
             bool overlap = groups.Any(g => g.Count() > 1 && g.Any(c => !IsDirectory(c)));
+            if (overlap && !allowOverlay) throw new InvalidDataException("Overlay resolution not enabled.");
+            // Identical target files do not need Steam overlay precedence.
+            // Conflicting content still requires exact installed repair evidence.
+            bool requiresSource = groups.Any(g => g.Count() > 1 && !g.All(IsDirectory) &&
+                (g.Any(IsDirectory) || g.Any(c => !Equivalent(g.First(), c))));
             string source = null, sourceAcf = null;
             var prior = new KeyValue();
-            if (overlap)
+            if (requiresSource)
             {
                 if (!allowOverlay || original == null) throw new InvalidDataException("Overlapping depot files require exact installed repair evidence.");
                 using (var input = new MemoryStream(original, false))
@@ -76,7 +86,7 @@ namespace DepotDownloader
                 if (candidates.All(IsDirectory)) { chosen.Add(candidates[0]); continue; }
                 if (candidates.Any(IsDirectory)) throw new InvalidDataException("File/directory overlay conflict.");
                 Choice winner = candidates[0];
-                if (overlap)
+                if (requiresSource)
                 {
                     LowSpacePatch.GuardPath(source, winner.File.FileName);
                     using var file = File.Open(Path.Combine(source, winner.File.FileName), FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -92,15 +102,45 @@ namespace DepotDownloader
                         else conflicting++;
                     }
                 }
+                if (!requiresSource && candidates.Length > 1) identical++;
                 chosen.Add(winner); total = checked(total + winner.File.TotalSize);
             }
             PatchPlanning.ValidatePaths(root, chosen.Select(c => c.File));
-            if (overlap && (!ulong.TryParse(prior["SizeOnDisk"].Value, out var sizeOnDisk) || sizeOnDisk != total ||
+            if (requiresSource && (!ulong.TryParse(prior["SizeOnDisk"].Value, out var sizeOnDisk) || sizeOnDisk != total ||
                 !HandoffCommit.ReadProtected(sourceAcf).AsSpan().SequenceEqual(original)))
                 throw new InvalidDataException("Installed overlay size or original ACF changed.");
             return new Selection(chosen.ToArray(), overlap, identical, conflicting, total);
         }
 
+        internal static int EquivalenceSelfTest()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "SteamPatch-overlay-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                DepotManifest.FileData Make(string name, byte[] hash, EDepotFileFlag flags = 0)
+                    => new(name, [], flags, 0, hash, "", false, 0);
+                byte[] empty = SHA1.HashData(Array.Empty<byte>());
+                var a = new Choice(200, Make("same.bin", empty));
+                var b = new Choice(100, Make("same.bin", empty));
+                var unique = new Choice(100, Make("unique.bin", empty));
+                var manifests = new Dictionary<uint, DepotManifest>();
+                var result = ResolveChoices(root, 1007, 42, null, manifests, new[] { a, b, unique }, true);
+                if (!result.Overlay || result.Identical != 1 || result.Conflicting != 0 || result.Files.Length != 2 ||
+                    result.Files.Single(x => x.File.FileName == "same.bin").Depot != 100) return 1;
+                var reversed = ResolveChoices(root, 1007, 42, null, manifests, new[] { unique, b, a }, true);
+                if (!result.Files.Select(x => x.Depot).SequenceEqual(reversed.Files.Select(x => x.Depot))) return 1;
+                foreach (var different in new[]{new Choice(100,Make("same.bin",new byte[20])),
+                    new Choice(100,Make("same.bin",empty,EDepotFileFlag.Directory))})
+                {
+                    try { ResolveChoices(root, 1007, 42, null, manifests, new[] { a, different }, true); return 1; }
+                    catch (InvalidDataException) { }
+                }
+                Console.WriteLine("OVERLAY_EQUIVALENCE_SELFTEST_PASS cases=4");
+                return 0;
+            }
+            finally { Directory.Delete(root, true); }
+        }
         internal static ulong FullSize(DepotManifest m)
         {
             ulong size = 0;

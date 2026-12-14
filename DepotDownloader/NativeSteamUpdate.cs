@@ -19,7 +19,15 @@ namespace DepotDownloader
             return "steam://validate/" + app.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         internal static bool OtherTransfer(SteamLibrary.InstalledGame game, uint target)
-            => game.AppId != target && ((game.StateFlags & 0xFF1F80UL) != 0 || game.BytesToDownload != game.BytesDownloaded);
+        {
+            if (game.AppId == target) return false;
+            // Exactly FullyInstalled|UpdateRequired is a queued update, not
+            // an active transfer. The native Steam scheduler owns its order.
+            // This exception must never be used for direct payload mutation.
+            if (game.StateFlags == 6) return false;
+            if (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded) return false;
+            return true;
+        }
         internal enum Admission { Ready, Wait, Invalid }
 
         internal static async Task<UpdateBatch.Outcome> ExecuteAsync(PublicBuildBinding target, Action<string> report, CancellationToken token, string queueRoot)
@@ -93,6 +101,13 @@ namespace DepotDownloader
         internal static async Task<int> SelfTest()
         {
             const uint app = 1007;
+            var installed = new SteamLibrary.InstalledGame(1008, "fixture", "", "", 1, new(), 4, 0, 0, 0, "public");
+            if (OtherTransfer(installed, app) || OtherTransfer(installed with { StateFlags = 6, BytesToDownload = 10 }, app) ||
+                !OtherTransfer(installed with { StateFlags = 1026, BytesToDownload = 10 }, app) ||
+                !OtherTransfer(installed with { StateFlags = 4, BytesToDownload = 10 }, app) ||
+                !OtherTransfer(installed with { StateFlags = 0 }, app) ||
+                OtherTransfer(installed with { AppId = app, StateFlags = 1026 }, app)) return 1;
+            Console.WriteLine("NATIVE_QUEUE_CLASSIFICATION_PASS cases=6");
             int sent = 0, checks = 0, reads = 0;
             var cursor = new SteamClientEvidence.Cursor(0, "fixture", 0, "fixture");
             var done = SteamClientEvidence.Observation.Completed;

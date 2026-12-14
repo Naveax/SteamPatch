@@ -15,6 +15,8 @@ function Check([string]$name,[bool]$certain,[int]$pending,[int]$staging,[int]$re
        $p.RecoveryEntries -ne $recovery -or $p.UnreadableEntries -ne $unreadable -or $p.MutationAuthorized -or
        $p.MayRequestShutdown -ne ($certain -and $pending -eq 0 -and $staging -eq 0 -and $recovery -eq 0)){throw "$name : $($o[0])"}
     if(Compare-Object $before @(Get-ChildItem -LiteralPath $root -File -Recurse -Force|Get-FileHash -Algorithm SHA256) -Property Path,Hash){throw 'Lifecycle probe mutated fixture'}
+    if($pending -gt 0 -and @($p.Blockers|Where-Object Kind -eq 'pending').Count -ne $pending){throw 'Missing pending detail'}
+    if($unreadable -gt 0 -and @($p.Blockers|Where-Object Kind -in @('invalid-manifest','access-denied','read-error')).Count -ne $unreadable){throw 'Missing unreadable detail'}
     $script:passed++
     Write-Output "LIFECYCLE_CASE_PASS $name"
 }

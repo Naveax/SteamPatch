@@ -528,6 +528,13 @@ namespace DepotDownloader
                 try
                 {
                     using (File.Open(Path.Combine(temp, ".steampatch-lab"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                    if (!DesktopSession.Exists && MessageBox.Show(this,
+                        "Hesap gerektiren oyunlarda alan analizi için Steam oturumu gerekir. QR ile bir kez bağlanılsın mı? Hayır seçerseniz anonim analiz denenir.",
+                        "Steam hesabı", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    {
+                        if (await ExecuteAsync(new[] { "--desktop-login" }, temp) != 0 || !DesktopSession.Exists)
+                            throw new InvalidOperationException("Steam hesabı bağlanamadı.");
+                    }
                     planningApp = game.AppId; planReceived = false;
                     nativeTargets.TryGetValue(game.AppId, out planningTarget);
                     var args = new List<string> { "-app", game.AppId.ToString(), "-dir", temp, "-plan-installed" };

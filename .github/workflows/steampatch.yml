@@ -26,6 +26,8 @@ jobs:
         run: dotnet build DepotDownloader.sln -c Release --nologo -warnaserror
       - name: Native Steam fallback orchestration selftest
         run: dotnet DepotDownloader/bin/Release/net10.0/SteamPatch.dll --native-steam-selftest
+      - name: Identical depot overlap regression
+        run: dotnet DepotDownloader/bin/Release/net10.0/SteamPatch.dll --overlay-equivalence-selftest
       - name: Offline regression suite
         run: dotnet run --project SteamPatch.Tests -c Release
       - name: Disposable ext4 disk-full recovery
