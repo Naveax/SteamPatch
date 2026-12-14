@@ -907,6 +907,24 @@ namespace DepotDownloader
                     donors = new CrossFileIndex(scanRoot, donorSources);
                 }
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors);
+                ObsoletePlan.Result obsolete = null;
+                int oldManifestCoverage = 0;
+                if (Config.PlanOnly && Config.PlanSourceDirectory != null)
+                {
+                    var prior = new List<DepotManifest>();
+                    foreach (var d in depotsToDownload)
+                    {
+                        if (!Config.PlanInstalledDepots.TryGetValue(d.depotDownloadInfo.DepotId, out var gid)) continue;
+                        var manifest = d.manifest.ManifestGID == gid ? d.manifest : d.previousManifest;
+                        if (manifest == null || manifest.ManifestGID != gid || manifest.DepotID != d.depotDownloadInfo.DepotId || manifest.FilenamesEncrypted) continue;
+                        prior.Add(manifest);
+                    }
+                    oldManifestCoverage = prior.Count;
+                    obsolete = ObsoletePlan.Measure(scanRoot,
+                        depotsToDownload.SelectMany(d => d.manifest.Files).Select(f => f.FileName),
+                        prior.SelectMany(m => m.Files).Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
+                            .Select(f => new ObsoletePlan.Candidate(f.FileName, checked((long)f.TotalSize), f.FileHash)), cts.Token);
+                }
                 long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
                 const long reserve = DiskBudget.Reserve;
                 bool fits = DiskBudget.Fits(free, estimate.AllocationGrowthBytes);
@@ -946,6 +964,10 @@ namespace DepotDownloader
                         estimate.DownloadUpperBytes,
                         estimate.DonorCandidateBytes,
                         estimate.DonorIndexTruncated,
+                        ObsoleteFiles = obsolete,
+                        OldManifestCoverage = oldManifestCoverage,
+                        OldManifestRequired = Config.PlanInstalledDepots?.Count ?? 0,
+                        ObsoleteSpaceCredited = 0,
                         estimate.CompressedUpperBytes,
                         estimate.Files,
                         estimate.Chunks,

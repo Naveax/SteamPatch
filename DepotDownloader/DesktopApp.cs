@@ -122,11 +122,15 @@ namespace DepotDownloader
                                     DownloadUpperBytes = 256L,
                                     AllocationGrowthBytes = 0L,
                                     ReserveBytes = 67108864L,
+                                    OldManifestCoverage = 1,
+                                    OldManifestRequired = 1,
+                                    ObsoleteSpaceCredited = 0L,
+                                    ObsoleteFiles = new ObsoletePlan.Result(1, 4, 1, 1, 0, false),
                                     Fits = true,
                                     Depots = new[] { new { DepotId = 1004u, ManifestId = "123" } }
                                 });
                                 app.HandleLine(planRecord);
-                                if (!app.planReceived || !app.journal.Text.Contains("256 B")) throw new InvalidOperationException("Plan result smoke failed.");
+                                if (!app.planReceived || !app.journal.Text.Contains("256 B") || !app.journal.Text.Contains("Eski manifest kapsamı: 1/1")) throw new InvalidOperationException("Plan result smoke failed.");
                                 app.planReceived = false;
                                 app.planningTarget = new PublicBuildBinding(fixture, 43, new Dictionary<uint, ulong> { { 1004, 123 } });
                                 try { app.HandleLine(planRecord); throw new InvalidOperationException("Stale plan accepted."); }
@@ -432,6 +436,19 @@ namespace DepotDownloader
                     if (donor < 0 || donor > download) throw new InvalidDataException("Invalid donor estimate.");
                     Log("Taşınmış yerel blok adayı: " + FormatBytes(donor));
                     if (v.GetProperty("DonorIndexTruncated").GetBoolean()) Log("Donör taraması sınırlandı; üst sınır korunuyor.");
+                }
+                if (v.TryGetProperty("ObsoleteFiles", out var obsolete) && obsolete.ValueKind == JsonValueKind.Object)
+                {
+                    int covered = v.GetProperty("OldManifestCoverage").GetInt32(), required = v.GetProperty("OldManifestRequired").GetInt32();
+                    int obsoleteCount = obsolete.GetProperty("VerifiedFiles").GetInt32(), modified = obsolete.GetProperty("ModifiedFiles").GetInt32();
+                    long obsoleteBytes = obsolete.GetProperty("VerifiedBytes").GetInt64();
+                    if (covered < 0 || required < covered || obsoleteCount < 0 || modified < 0 || obsoleteBytes < 0 || v.GetProperty("ObsoleteSpaceCredited").GetInt64() != 0)
+                        throw new InvalidDataException("Invalid obsolete-file estimate.");
+                    Log("Eski manifest kapsamı: " + covered + "/" + required);
+                    Log("Eski sürüme ait dosya adayı: " + obsoleteCount + " (" + FormatBytes(obsoleteBytes) + ")");
+                    Log("Değiştirilmiş eski dosyalar korunur: " + modified);
+                    if (covered != required || obsolete.GetProperty("Truncated").GetBoolean() || obsolete.GetProperty("UncertainFiles").GetInt32() > 0)
+                        Log("Eski dosya analizi kısmi; alan kazancı hesaba katılmadı.");
                 }
                 Log("Tahmini ek alan: " + FormatBytes(checked(growth + reserve)));
                 Log(v.GetProperty("Fits").GetBoolean() ? "Alan ön kontrolü uygun." : "Alan ön kontrolü yetersiz.");
