@@ -120,6 +120,34 @@ namespace DepotDownloader
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length == 2 && args[0] == "--library-relocation-run")
+            {
+                try
+                {
+                    var entry = System.Text.Json.JsonSerializer.Deserialize<FixtureBatch.Entry>(HandoffCommit.ReadProtected(args[1]));
+                    if (entry == null || entry.Depots == null) return 1;
+                    var lib = LibraryDelivery.RequireFixture(entry.Library, entry.App, entry.Original);
+                    var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                    var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    if (!string.Equals(Path.GetDirectoryName(lib), temp, comparison) ||
+                       !Path.GetFileName(lib).StartsWith("SteamPatch-library-delivery-", StringComparison.Ordinal)) return 1;
+                    using var relocation = new LibraryRelocation(lib, entry.App, entry.Original);
+                    await relocation.RunFixture(entry).ConfigureAwait(false);
+                    return 0;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or System.Text.Json.JsonException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
+            if (args.Length == 5 && args[0] == "--library-relocation-fixture")
+            {
+                try
+                {
+                    if (!uint.TryParse(args[2], out var app) || args[4] is not ("park" or "restore")) return 1;
+                    using var relocation = new LibraryRelocation(args[1], app, args[3]);
+                    if (args[4] == "park") relocation.Park(); else relocation.Restore();
+                    return 0;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--library-delivery-fixture")
             {
                 if (args.Length != 4 || !uint.TryParse(args[2], out var deliveryApp)) return 1;
@@ -331,7 +359,7 @@ namespace DepotDownloader
             }
             if (HasParameter(args, "-fixture-expected-target"))
             {
-                if (ContentDownloader.Config.DeliveryFixtureLibrary == null) return 1;
+                if (!ContentDownloader.Config.UpdateCurrentLab) return 1;
                 try { ContentDownloader.Config.FixtureExpectedTarget = FixtureBatch.ReadTarget(GetParameter<string>(args, "-fixture-expected-target")); }
                 catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine("Invalid fixture target."); return 1; }
             }
