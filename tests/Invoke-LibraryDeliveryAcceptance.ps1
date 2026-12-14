@@ -38,6 +38,27 @@ try{
         if((Digest "$library\.steampatch-delivery\original.acf") -ne $old){throw 'Original backup mismatch'}
         $o=Invoke-Engine $delivery
         if($o -notmatch 'LIBRARY_DELIVERY_ALREADY_COMMITTED'){throw 'Automatic delivery audit failed'}
+        function PayloadDigests {
+            @(Get-ChildItem -LiteralPath $root -Recurse -File|Where-Object{$_.FullName -notlike "$meta\*" -and $_.Name -notlike '.steampatch-*'}|Get-FileHash -Algorithm SHA256)
+        }
+        $payloadBefore=PayloadDigests
+        $o=Invoke-Engine $args2
+        if($o -notmatch 'LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0' -or $o -notmatch 'LIBRARY_DELIVERY_ALREADY_COMMITTED' -or (Compare-Object $payloadBefore (PayloadDigests) -Property Path,Hash)){throw 'Completed update rerun did not skip payload'}
+        $work=Join-Path $library '.steampatch-delivery'
+        Remove-Item -LiteralPath "$work\complete.json"
+        $o=Invoke-Engine $args2
+        if($o -notmatch 'LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0' -or !(Test-Path "$work\complete.json") -or (Compare-Object $payloadBefore (PayloadDigests) -Property Path,Hash)){throw 'Automatic completion recovery failed'}
+        $payload=Get-ChildItem -LiteralPath $root -File -Recurse|Where-Object{$_.FullName -notlike "$meta\*" -and $_.Length -gt 0 -and $_.Name -notlike '.steampatch-*'}|Select-Object -First 1
+        $f=[IO.File]::Open($payload.FullName,'Open','ReadWrite','None')
+        try{$first=$f.ReadByte();$f.Position=0;$f.WriteByte([byte]($first -bxor 255));$f.Flush($true)}finally{$f.Dispose()}
+        $damaged=PayloadDigests
+        $acfHash=Digest $acf
+        $o=Invoke-Engine $args2 1
+        if($o -notmatch 'Audit payload mismatch' -or (Digest $acf) -ne $acfHash -or (Compare-Object $damaged (PayloadDigests) -Property Path,Hash)){throw 'Damaged resume was accepted or mutated'}
+        $f=[IO.File]::Open($payload.FullName,'Open','ReadWrite','None')
+        try{$f.WriteByte([byte]$first);$f.Flush($true)}finally{$f.Dispose()}
+        if(Compare-Object $payloadBefore (PayloadDigests) -Property Path,Hash){throw 'Fixture restore differs'}
+        Write-Output 'AUTOMATIC_DELIVERY_RESUME_ACCEPTANCE_PASS completedRerun=1 recoveredReceipt=1 damagedDenied=1 payloadDownloads=0'
         Write-Output 'AUTOMATIC_LIBRARY_DELIVERY_PASS oneCommand=1 freshBinding=1 payloadCopies=0'
         return
     }

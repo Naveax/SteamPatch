@@ -245,5 +245,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Scan protocol now binds begin/end counts, unique AppIDs and allowed statuses. Progress uses the completed-game count; incomplete, duplicate or malformed records cannot produce a completed scan. Failed scans clear partial results.
 - Local compressed single-EXE desktop selftest (32 installed games, QR protocol, update filter, incomplete and duplicate scan denials) and DPAPI selftest passed. Portable and desktop builds passed with zero warnings/errors. Live update controls remain disabled.
 
+## Automatic delivery re-entry
+- Re-running the exact fixture update command after internal ACF commit now recognizes the original backup, requires fresh public build and exact depot access, validates the full completed payload and resumes external delivery without entering the payload download path. Existing external completion is idempotent; incomplete or changed evidence fails closed.
+- Real public CDN automatic acceptance passed: historical-to-current update, completed rerun, simulated missing external completion receipt recovery and damaged-payload denial. Verified payload hashes unchanged across successful reruns; zero payload downloads on the resume path. No second payload tree.
+- Only marked disposable fixtures supported. Missing receipt simulation is not an abrupt process-loss test. Actual live Steam lifecycle and client recognition remain unaccepted; public release unchanged.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

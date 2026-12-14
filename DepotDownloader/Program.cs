@@ -568,9 +568,10 @@ namespace DepotDownloader
                     {
                         if (ContentDownloader.Config.SteamSource != 0 && ContentDownloader.Config.SteamSource != appId)
                             throw new InvalidDataException("Steam source must match copied app.");
-                        LabHandoff.ValidateOriginal(ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest, depotIdList);
                         if (ContentDownloader.Config.DeliveryFixtureLibrary != null)
-                            LibraryDelivery.ValidateBeforeUpdate(ContentDownloader.Config.DeliveryFixtureLibrary, ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest);
+                            ContentDownloader.Config.DeliveryFixtureResume = LibraryDelivery.ValidateBeforeUpdate(ContentDownloader.Config.DeliveryFixtureLibrary, ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest);
+                        if (!ContentDownloader.Config.DeliveryFixtureResume)
+                            LabHandoff.ValidateOriginal(ContentDownloader.Config.InstallDirectory, appId, ContentDownloader.Config.CurrentHandoffDigest, depotIdList);
                     }
                     catch (Exception ex) when (ex is IOException || ex is InvalidDataException)
                     {

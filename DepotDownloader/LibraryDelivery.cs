@@ -69,15 +69,47 @@ namespace DepotDownloader
             return library;
         }
 
-        internal static void ValidateBeforeUpdate(string library, string install, uint app, string digest)
+        internal static bool ValidateBeforeUpdate(string library, string install, uint app, string digest)
         {
             library = RequireFixture(library, app, digest);
             string root = Path.Combine(library, "common", "Fixture");
             if (!Path.TrimEndingDirectorySeparator(Path.GetFullPath(install)).Equals(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 throw new InvalidDataException("Fixture payload path differs.");
-            var original = Read(Path.Combine(library, $"appmanifest_{app}.acf"));
-            if (Digest(original) != digest.ToUpperInvariant()) throw new InvalidDataException("External original ACF differs.");
-            Parse(original, app, "Fixture");
+            string meta = Path.Combine(root, ".DepotDownloader");
+            string prepared = Path.Combine(meta, $"appmanifest_{app}.acf");
+            string backup = prepared + "." + digest.ToUpperInvariant() + ".bak";
+            var external = Read(Path.Combine(library, $"appmanifest_{app}.acf"));
+
+            if (Exists(backup))
+            {
+                // A completed internal replacement has a durable old-byte backup.
+                // The full payload and external delivery evidence are checked later,
+                // only after fresh authenticated target resolution.
+                if (Hash(backup) != digest.ToUpperInvariant()) throw new InvalidDataException("Internal original backup differs.");
+                var current = Read(prepared);
+                Parse(current, app, "Fixture");
+                if (Digest(external) != digest.ToUpperInvariant() && Digest(external) != Digest(current))
+                    throw new InvalidDataException("External delivery state differs.");
+                return true;
+            }
+            if (Digest(external) != digest.ToUpperInvariant()) throw new InvalidDataException("External original ACF differs.");
+            Parse(external, app, "Fixture");
+            return false;
+        }
+
+        internal static void ResumeFixture(string library, string install, uint app, string digest, PublicBuildBinding binding, Action recheck)
+        {
+            if (!ValidateBeforeUpdate(library, install, app, digest) || binding == null || recheck == null || binding.App != app)
+                throw new InvalidDataException("Completed internal delivery required.");
+            string meta = Path.Combine(install, ".DepotDownloader");
+            var state = Parse(Read(Path.Combine(meta, $"appmanifest_{app}.acf")), app, "Fixture");
+            if (!ulong.TryParse(state["buildid"].Value, out var build) || build != binding.Build)
+                throw new InvalidDataException("Completed internal build differs from fresh target.");
+            binding.RequireManifests(Depots(state));
+            recheck();
+            if (HandoffWitness.IsPresent(meta)) HandoffWitness.RecoverCommitted(meta, app, digest);
+            DeliverFixture(library, app, digest, true, binding, recheck);
+            Console.WriteLine("LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0");
         }
 
         internal static int DeliverFixture(string library, uint app, string digest, bool payloadAlreadyHeld = false, PublicBuildBinding binding = null, Action recheck = null)

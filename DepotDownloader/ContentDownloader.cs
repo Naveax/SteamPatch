@@ -609,6 +609,16 @@ namespace DepotDownloader
             try
             {
                 if (Config.LowSpace && infos.Count == 0) throw new ContentDownloaderException("No accessible depots to plan or update.");
+                if (Config.DeliveryFixtureResume)
+                {
+                    var binding = Config.CurrentHandoffBinding;
+                    if (infos.Count != depotManifestIds.Count || infos.Any(d => d.AppId != appId || !string.Equals(d.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Incomplete resume depot access.");
+                    binding.RequireManifests(infos.ToDictionary(d => d.DepotId, d => d.ManifestId));
+                    LibraryDelivery.ResumeFixture(Config.DeliveryFixtureLibrary, Config.InstallDirectory, appId, Config.CurrentHandoffDigest, binding,
+                        () => binding.RequireSame(RefreshCurrentPublicBuild(appId, binding.DepotIds()).GetAwaiter().GetResult()));
+                    return;
+                }
                 await DownloadSteam3Async(infos).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
