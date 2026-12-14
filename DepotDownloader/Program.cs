@@ -69,6 +69,21 @@ namespace DepotDownloader
                 try { return await FixtureBatch.Run(args[1]).ConfigureAwait(false); }
                 catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length == 2 && args[0] == "--capture-client-evidence")
+            {
+                try
+                {
+                    Console.WriteLine("STEAMPATCH_CLIENT_CURSOR " + System.Text.Json.JsonSerializer.Serialize(
+                        SteamClientEvidence.Capture(Path.Combine(args[1], "logs", "content_log.txt"))));
+                    return 0;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
+            if (args.Length > 0 && args[0] is "--observe-client-evidence" or "--inspect-client-history")
+            {
+                try { return SteamInstalledReadback.ObserveClient(args, args[0] == "--inspect-client-history"); }
+                catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or System.Text.Json.JsonException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--verify-installed-metadata")
             {
                 try { return SteamInstalledReadback.Inspect(args); }

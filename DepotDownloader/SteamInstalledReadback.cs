@@ -88,6 +88,43 @@ namespace DepotDownloader
             RequireNoStaging(apps, payload, target.App);
             return new(target.App, target.Build, depots.Count, Convert.ToHexString(SHA256.HashData(original)), true, false, false);
         }
+        internal static int ObserveClient(string[] args, bool historical)
+        {
+            // Caller supplies a previously authenticated target. Historical evidence
+            // is diagnostic only, never a fresh client acknowledgement.
+            int first = historical ? 2 : 3;
+            if (args.Length < first + 3 || !uint.TryParse(args[first], out var app) || !uint.TryParse(args[first + 1], out var build)) return 1;
+            var depots = new Dictionary<uint, ulong>();
+            foreach (string arg in args.Skip(first + 2))
+            {
+                var pair = arg.Split(':');
+                if (pair.Length != 2 || !uint.TryParse(pair[0], out var id) || !ulong.TryParse(pair[1], out var gid) || !depots.TryAdd(id, gid)) return 1;
+            }
+            var target = new PublicBuildBinding(app, build, depots);
+            string log = Path.Combine(args[1], "logs", "content_log.txt");
+            var state = historical ? SteamClientEvidence.InspectHistory(log, target) :
+                SteamClientEvidence.Observe(log, JsonSerializer.Deserialize<SteamClientEvidence.Cursor>(args[2]), target);
+            if (state != SteamClientEvidence.Observation.Completed)
+            {
+                Console.WriteLine("STEAMPATCH_CLIENT_EVIDENCE " + state);
+                return 2;
+            }
+            var metadata = Verify(args[1], target);
+            Console.WriteLine("STEAMPATCH_CLIENT_EVIDENCE_PASS " + JsonSerializer.Serialize(new
+            {
+                metadata.AppId,
+                metadata.Build,
+                metadata.Depots,
+                metadata.AcfSHA256,
+                metadata.LocalMetadataMatches,
+                NativeCompletionObserved = true,
+                Historical = historical,
+                FreshClientCompletion = !historical,
+                PayloadVerified = false
+            }));
+            return 0;
+        }
+
         internal static int Inspect(string[] args)
         {
             if (args.Length < 5 || !uint.TryParse(args[2], out var app) || !uint.TryParse(args[3], out var build)) return 1;

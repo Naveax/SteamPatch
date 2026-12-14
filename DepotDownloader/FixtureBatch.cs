@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
+
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,7 +56,7 @@ namespace DepotDownloader
                     RedirectStandardInput = true
                 };
                 if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-                    start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+                    start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SteamPatch.dll"));
                 foreach (string arg in new[]{"-app",e.App.ToString(),"-dir",root,"-lab-update-current",e.Original,
                     "-fixture-library-delivery",e.Library,"-fixture-expected-target",JsonSerializer.Serialize(e),"-depot"})
                     start.ArgumentList.Add(arg);

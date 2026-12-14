@@ -1126,6 +1126,39 @@ try
     catch(InvalidDataException){batchDenied=true;}
     Check(batchDenied,"batch wrong target rejected before execution");passed++;
     Console.WriteLine("UPDATE_BATCH_SCHEDULER_PASS 6 cases");
+    var clientTarget=new PublicBuildBinding(1007,42,new Dictionary<uint,ulong>{{1004,123},{1005,456}});
+    string logLine(string e,uint app=1007)=>"[2026-12-14 20:00:00] AppID "+app+" "+e+"\n";
+    string finish=logLine("finished update, 2 mounted depots (BuildID 42) : 1004 (123),1005 (456),");
+    string installed=logLine("state changed : Fully Installed,");
+    string success=logLine("scheduler finished : removed from schedule (result No Error, state 0xc)");
+    string evidence=finish+installed+success;
+    var completed=SteamClientEvidence.Observation.Completed;
+    var pending=SteamClientEvidence.Observation.Pending;
+    var clientUnknown=SteamClientEvidence.Observation.Unknown;
+    SteamClientEvidence.Observation ParseEvidence(string text)=>SteamClientEvidence.Parse(text.Split('\n'),clientTarget);
+    Check(ParseEvidence(evidence)==completed,"client exact target completion");passed++;
+    Check(ParseEvidence(installed+success)==pending,"client state alone insufficient");passed++;
+    Check(ParseEvidence(finish+success)==pending,"client no installed event insufficient");passed++;
+    Check(ParseEvidence(evidence.Replace("BuildID 42","BuildID 41"))==clientUnknown,"client wrong build");passed++;
+    Check(ParseEvidence(evidence.Replace("1005 (456)","1005 (457)"))==clientUnknown,"client wrong manifest");passed++;
+    Check(ParseEvidence(evidence.Replace("1005 (456)","1004 (123)"))==clientUnknown,"client duplicate depot");passed++;
+    Check(ParseEvidence(evidence.Replace("AppID 1007","AppID 1008"))==pending,"client unrelated app");passed++;
+    Check(ParseEvidence(evidence+logLine("update canceled : Disabled (Suspended)"))==SteamClientEvidence.Observation.Failed,"client cancellation invalidates");passed++;
+    Check(ParseEvidence(evidence+logLine("update started : download 0/1"))==pending,"client new transaction invalidates");passed++;
+    Check(ParseEvidence(evidence.Replace("result No Error","result Disk Write Failure"))==SteamClientEvidence.Observation.Failed,"client error denial");passed++;
+    string logPath=Path.Combine(root,"client-evidence.log");
+    File.WriteAllText(logPath,evidence);
+    var cursor=SteamClientEvidence.Capture(logPath);
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==pending,"client historical event excluded");passed++;
+    File.AppendAllText(logPath,finish+installed+success.TrimEnd('\n'));
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==pending,"client partial final record excluded");passed++;
+    File.AppendAllText(logPath,"\n");
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==completed,"client fresh append accepted");passed++;
+    File.WriteAllText(logPath,new string('x',(int)cursor.Offset)+"\n"+evidence);
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client overwritten log rejected");passed++;
+    File.WriteAllText(logPath,"");
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client truncated log rejected");passed++;
+    Console.WriteLine("STEAM_CLIENT_EVIDENCE_PASS 15 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }
