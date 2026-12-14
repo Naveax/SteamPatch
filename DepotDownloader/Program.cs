@@ -69,6 +69,29 @@ namespace DepotDownloader
                 try { return SteamInstalledReadback.Inspect(args); }
                 catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length == 5 && args[0] == "--library-delivery-boundary-test")
+            {
+                try
+                {
+                    if (!uint.TryParse(args[2], out var fixtureApp) || args[4] is not ("before-replace" or "after-replace")) return 1;
+                    var library = LibraryDelivery.RequireFixture(args[1], fixtureApp, args[3]);
+                    var temp = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+                    var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    if (!string.Equals(Path.GetDirectoryName(library), temp, comparison) ||
+                       !Path.GetFileName(library).StartsWith("SteamPatch-library-delivery-", StringComparison.Ordinal))
+                        return 1;
+                    return LibraryDelivery.DeliverFixture(library, fixtureApp, args[3], fixtureCheckpoint: point =>
+                    {
+                        if (point == args[4])
+                        {
+                            Console.WriteLine("LIBRARY_DELIVERY_BOUNDARY " + point);
+                            Console.Out.Flush();
+                            Environment.Exit(86);
+                        }
+                    });
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--library-delivery-fixture")
             {
                 if (args.Length != 4 || !uint.TryParse(args[2], out var deliveryApp)) return 1;

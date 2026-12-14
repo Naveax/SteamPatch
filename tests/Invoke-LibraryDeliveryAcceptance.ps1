@@ -76,8 +76,19 @@ try{
     try{$f.WriteByte([byte]$first);$f.Flush($true)}finally{$f.Dispose()}
     $o=Invoke-Engine @('--library-delivery-fixture',$library,'228980',('0'*64)) 1
     if((Digest $acf) -ne $old){throw 'Wrong digest changed library metadata'}
+    $work=Join-Path $library '.steampatch-delivery'
+    $boundary=@('--library-delivery-boundary-test',$library,'228980',$old)
+    $o=Invoke-Engine ($boundary+@('before-replace')) 86
+    if($o -notmatch 'LIBRARY_DELIVERY_BOUNDARY before-replace' -or (Digest $acf) -ne $old -or
+        !(Test-Path "$work\intent.json") -or !(Test-Path "$work\prepared.acf") -or
+        (Test-Path "$work\original.acf") -or (Test-Path "$work\complete.json")){throw 'Before replace evidence differs'}
+    $o=Invoke-Engine ($boundary+@('after-replace')) 86
+    if($o -notmatch 'LIBRARY_DELIVERY_BOUNDARY after-replace' -or (Digest $acf) -ne $new -or
+        (Digest "$work\original.acf") -ne $old -or (Test-Path "$work\prepared.acf") -or
+        (Test-Path "$work\complete.json")){throw 'After replace evidence differs'}
     $o=Invoke-Engine $delivery
-    if($o -notmatch 'LIBRARY_DELIVERY_FIXTURE_PASS' -or (Digest $acf) -ne $new){throw 'External ACF delivery failed'}
+    if($o -notmatch 'LIBRARY_DELIVERY_FIXTURE_PASS' -or (Digest $acf) -ne $new){throw 'External ACF delivery recovery failed'}
+    Write-Output 'LIBRARY_DELIVERY_ABRUPT_EXIT_PASS before=1 after=1 recovery=1'
     $o -split '\r?\n'|Where-Object{$_ -like 'LIBRARY_DELIVERY_FIXTURE_PASS*'}
     $work=Join-Path $library '.steampatch-delivery'
     if((Digest "$work\original.acf") -ne $old -or !(Test-Path -LiteralPath "$work\complete.json")){throw 'Backup or completion mismatch'}

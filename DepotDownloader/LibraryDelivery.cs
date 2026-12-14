@@ -112,7 +112,7 @@ namespace DepotDownloader
             Console.WriteLine("LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0");
         }
 
-        internal static int DeliverFixture(string library, uint app, string digest, bool payloadAlreadyHeld = false, PublicBuildBinding binding = null, Action recheck = null)
+        internal static int DeliverFixture(string library, uint app, string digest, bool payloadAlreadyHeld = false, PublicBuildBinding binding = null, Action recheck = null, Action<string> fixtureCheckpoint = null)
         {
             library = RequireFixture(library, app, digest);
             if ((binding == null) != (recheck == null) || payloadAlreadyHeld != (binding != null)) throw new InvalidDataException("Missing automatic delivery authority.");
@@ -183,7 +183,9 @@ namespace DepotDownloader
                 if (Hash(acf) != proof.Original || Hash(prepared) != proof.Prepared ||
                    Hash(stage) != proof.Prepared || Exists(backup) || !Read(intent).AsSpan().SequenceEqual(proofBytes))
                     throw new InvalidDataException("Delivery changed at commit boundary.");
+                fixtureCheckpoint?.Invoke("before-replace");
                 File.Replace(stage, acf, backup);
+                fixtureCheckpoint?.Invoke("after-replace");
                 if (Hash(acf) != proof.Prepared || Hash(backup) != proof.Original || Exists(stage))
                     throw new InvalidDataException("Delivery readback mismatch.");
             }

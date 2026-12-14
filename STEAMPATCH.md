@@ -250,5 +250,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Real public CDN automatic acceptance passed: historical-to-current update, completed rerun, simulated missing external completion receipt recovery and damaged-payload denial. Verified payload hashes unchanged across successful reruns; zero payload downloads on the resume path. No second payload tree.
 - Only marked disposable fixtures supported. Missing receipt simulation is not an abrupt process-loss test. Actual live Steam lifecycle and client recognition remain unaccepted; public release unchanged.
 
+## External delivery interruption and batch scheduler
+- Marked disposable library test now exits the worker process at the exact before/after external File.Replace boundaries (exit 86, no normal stack unwinding). Real CDN historical-to-current payload verified; before replacement preserved original ACF and staged intent, after replacement preserved original backup and prepared external ACF, normal re-entry recovered completion. This is controlled abrupt process exit, not power loss or real Steam client mutation.
+- UpdateBatch provides a bounded sequential scheduler for immutable app/build/depot bindings, rejects duplicate or mismatched jobs, and stops on uncertain failure, recovery requirement or cancellation. The executor must own the actual Steam lifecycle and verify delivery; this scheduler does not itself implement or enable live mutation.
+- Previous exact re-entry commit 891789d CI 49350440610 SUCCESS. Actual live Steam update controls remain disabled, account reuse and client recognition still pending.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

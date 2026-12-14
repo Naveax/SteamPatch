@@ -1102,6 +1102,30 @@ try
     Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1005,123}},scanBinding,false)=="unknown","scan depot identity differs");passed++;
     Check(DesktopUpdateStatus.Classify(0,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="unknown","scan unknown build");passed++;
     Console.WriteLine("DESKTOP_UPDATE_CLASSIFICATION_PASS 6 cases");
+    var batchJobs = Enumerable.Range(1,3).Select(i => new UpdateBatch.Job((uint)i,new PublicBuildBinding((uint)i,42,new Dictionary<uint,ulong>{{1004,123}}))).ToArray();
+    var order=new List<uint>();
+    var batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);return Task.FromResult(job.AppId==2?UpdateBatch.Outcome.Skipped:UpdateBatch.Outcome.Verified);},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1,2,3})&&batch.Length==3&&batch[1].Status==UpdateBatch.Outcome.Skipped,"batch sequential verified and safe skip");passed++;
+    order.Clear();
+    batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);return Task.FromResult(job.AppId==2?UpdateBatch.Outcome.RecoveryRequired:UpdateBatch.Outcome.Verified);},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1,2})&&batch.Length==2&&batch[^1].Status==UpdateBatch.Outcome.RecoveryRequired,"batch recovery stops next app");passed++;
+    order.Clear();
+    batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);throw new IOException("fixture failure");},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1})&&batch.Single().Status==UpdateBatch.Outcome.RecoveryRequired,"batch uncertain exception stops");passed++;
+    using(var stopBatch=new CancellationTokenSource()){
+        stopBatch.Cancel();
+        batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>throw new InvalidOperationException("must not execute"),stopBatch.Token);
+        Check(batch.Single().Status==UpdateBatch.Outcome.Cancelled,"batch cancellation before execution");passed++;
+    }
+    bool batchDenied=false;
+    try{await UpdateBatch.RunAsync(new[]{batchJobs[0],batchJobs[0]},(job,ct)=>throw new InvalidOperationException("must not execute"),CancellationToken.None);}
+    catch(InvalidDataException){batchDenied=true;}
+    Check(batchDenied,"batch duplicate app rejected before execution");passed++;
+    batchDenied=false;
+    try{await UpdateBatch.RunAsync(new[]{batchJobs[0] with{AppId=99}},(job,ct)=>throw new InvalidOperationException("must not execute"),CancellationToken.None);}
+    catch(InvalidDataException){batchDenied=true;}
+    Check(batchDenied,"batch wrong target rejected before execution");passed++;
+    Console.WriteLine("UPDATE_BATCH_SCHEDULER_PASS 6 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }
