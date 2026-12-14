@@ -293,5 +293,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Desktop analysis reports verified donor candidate bytes separately from the conservative download upper bound; possible donors are not a promise of successful dependency scheduling or exact download volume.
 - Local offline regression 2047/2047, including six donor-index cases; portable and desktop compilation passed. Prior exact CI 49370657909 Windows/Linux SUCCESS. The moved-block estimator has synthetic index coverage, not a real installed changed-build acceptance. Live low-space writes remain disabled.
 
+## Explicit low-space budget in the sequential fixture batch
+- Each fixture job accepts a bounded effective-free-space limit. Worker space evidence is checked against the requested cap and the aggregate allocation-growth plus reserve rule. A rejected job stops the queue. Completed no-download resume remains allowed without a new payload-space estimate.
+- Actual CDN batch accepted at effective 65 MiB: app 228980 required estimated 139264 bytes growth, app 1007 required zero. Both external manifests and all 13 payload files (93644779 bytes) were independently verified. At 63 MiB the first job was denied, the second did not start, and both payload trees and original ACF hashes remained unchanged. Successful re-entry preserved both payload trees.
+- This limit is a software admission budget, not a physical filesystem quota or measured peak space. Disposable fixtures only; live Steam low-space update remains disabled. Previous exact CI 49372794607 SUCCESS.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

@@ -29,7 +29,7 @@ try{
         [IO.File]::WriteAllText($acf,('"AppState" { "appid" "{0}" "name" "Fixture" "installdir" "Fixture" "buildid" "1" "StateFlags" "4" "InstalledDepots" {{DEPOT}} }' -replace '\{0\}',"$($f.App)" -replace '\{\{DEPOT\}\}',('{ "'+$f.Depot+'" { "manifest" "'+$f.Old+'" "size" "'+$f.Size+'" } }')))
         Copy-Item -LiteralPath $acf -Destination (Join-Path $root ".DepotDownloader\appmanifest_$($f.App).acf")
         $depots=@{};$depots["$($f.Depot)"]=[uint64]$f.New
-        $entries+=@(@{Library=$lib;App=$f.App;Build=$f.Build;Original=(Digest $acf);Depots=$depots})
+        $entries+=@(@{Library=$lib;App=$f.App;Build=$f.Build;Original=(Digest $acf);Depots=$depots;SpaceLimitMiB=65})
     }
     $first=Join-Path $libs[0] 'common\Fixture';$second=Join-Path $libs[1] 'common\Fixture'
     $before1=Snapshot $first;$before2=Snapshot $second
@@ -39,13 +39,22 @@ try{
     if($o -notmatch 'FIXTURE_BATCH_START 228980' -or $o -match 'FIXTURE_BATCH_START 1007' -or $o -notmatch 'RecoveryRequired' -or (Compare-Object $before1 (Snapshot $first) -Property Path,Hash) -or (Compare-Object $before2 (Snapshot $second) -Property Path,Hash)){throw 'Target mismatch did not fail closed'}
     foreach($e in $entries){if((Digest (Join-Path $e.Library "appmanifest_$($e.App).acf")) -ne $e.Original){throw 'Unexpected ACF mutation'}}
     Write-Output 'FIXTURE_BATCH_STALE_TARGET_DENIED nextAppStarted=0'
+    $small=@($entries[0].Clone(),$entries[1]);$small[0].SpaceLimitMiB=63
+    [IO.File]::WriteAllText($request,(ConvertTo-Json -InputObject $small -Depth 6 -Compress))
+    $o=Invoke-Engine @('--fixture-batch',$request) 1
+    if($o -notmatch 'FIXTURE_BATCH_SPACE .*"App":228980.*"EffectiveFreeBytes":66060288.*"Fits":false' -or
+       $o -match 'FIXTURE_BATCH_START 1007' -or (Compare-Object $before1 (Snapshot $first) -Property Path,Hash) -or
+       (Compare-Object $before2 (Snapshot $second) -Property Path,Hash)){throw 'Low budget rejection differs'}
+    foreach($e in $entries){if((Digest (Join-Path $e.Library "appmanifest_$($e.App).acf")) -ne $e.Original){throw 'Unexpected ACF mutation after budget denial'}}
+    Write-Output 'FIXTURE_BATCH_SPACE_DENIED capMiB=63 nextAppStarted=0'
     [IO.File]::WriteAllText($request,(ConvertTo-Json -InputObject $entries -Depth 6 -Compress))
     $o=Invoke-Engine @('--fixture-batch',$request)
     $o|Write-Output
+    if(@($o -split '\r?\n'|Where-Object{$_ -match 'FIXTURE_BATCH_SPACE .*"EffectiveFreeBytes":68157440.*"Fits":true'}).Count -ne 2){throw 'Both capped jobs must provide space evidence'}
     if($o -notmatch '(?s)FIXTURE_BATCH_START 228980.*FIXTURE_BATCH_VERIFIED 228980.*FIXTURE_BATCH_START 1007.*FIXTURE_BATCH_VERIFIED 1007'){throw 'Batch order differs'}
     foreach($e in $entries){$acf=Join-Path $e.Library "appmanifest_$($e.App).acf";$meta=Join-Path $e.Library "common\Fixture\.DepotDownloader\appmanifest_$($e.App).acf";if((Digest $acf) -eq $e.Original -or (Digest $acf) -ne (Digest $meta)){throw 'External commit mismatch'}}
     $after1=Snapshot $first;$after2=Snapshot $second
     $o=Invoke-Engine @('--fixture-batch',$request)
     if($o -notmatch '(?s)FIXTURE_BATCH_VERIFIED 228980.*FIXTURE_BATCH_VERIFIED 1007' -or (Compare-Object $after1 (Snapshot $first) -Property Path,Hash) -or (Compare-Object $after2 (Snapshot $second) -Property Path,Hash)){throw 'Batch rerun changed payload'}
-    Write-Output 'FIXTURE_BATCH_ACCEPTANCE_PASS verified=2 staleTargetDenied=1 rerun=2 payloadCopies=0'
+    Write-Output 'FIXTURE_BATCH_ACCEPTANCE_PASS verified=2 staleTargetDenied=1 insufficientSpaceDenied=1 capMiB=65 rerun=2 payloadCopies=0'
 }finally{Set-Location $original;foreach($lib in $libs){if(Test-Path -LiteralPath $lib){Remove-Item -LiteralPath $lib -Recurse -Force}};if(Test-Path -LiteralPath $request){Remove-Item -LiteralPath $request -Force}}
