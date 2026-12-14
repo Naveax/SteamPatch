@@ -40,5 +40,26 @@ try{
     [IO.File]::WriteAllText($acf,$initial)
     [IO.File]::WriteAllText((Join-Path $apps 'appmanifest_1008.acf'),$initial)
     Check 'duplicate-identity' $false 0 0 0 1
+    Remove-Item -LiteralPath (Join-Path $apps 'appmanifest_1008.acf')
+    $other=Join-Path $root 'other-library'
+    $otherApps=Join-Path $other 'steamapps'
+    New-Item -ItemType Directory $otherApps -Force|Out-Null
+    $idx=Join-Path $apps 'libraryfolders.vdf'
+    $escaped=$other.Replace('\','\\')
+    [IO.File]::WriteAllText($idx,('"libraryfolders" { "1" { "path" "'+$escaped+'" } }'))
+    $old=Join-Path $otherApps 'appmanifest_1007.acf'
+    [IO.File]::WriteAllText($old,$initial)
+    Check 'historical-duplicate' $false 0 0 0 0
+    $p=((& dotnet $Engine --steam-lifecycle-fixture $root).Substring('STEAMPATCH_LIFECYCLE '.Length)|ConvertFrom-Json)
+    if($p.MissingPayloadRecords -ne 1 -or $p.DuplicateInstalledApps -ne 0 -or !($p.Blockers.Kind -contains 'historical-duplicate')){throw 'Historical classification differs'}
+    New-Item -ItemType Directory (Join-Path $otherApps 'common\Fixture') -Force|Out-Null
+    Check 'two-installed-duplicates' $false 0 0 0 0
+    $p=((& dotnet $Engine --steam-lifecycle-fixture $root).Substring('STEAMPATCH_LIFECYCLE '.Length)|ConvertFrom-Json)
+    if($p.MissingPayloadRecords -ne 0 -or $p.DuplicateInstalledApps -ne 1 -or !($p.Blockers.Kind -contains 'duplicate-installed')){throw 'Duplicate classification differs'}
+    Remove-Item -LiteralPath (Join-Path $otherApps 'common\Fixture')
+    [IO.File]::WriteAllText($old,$initial.Replace('"StateFlags" "4"','"StateFlags" "6"').Replace('"BytesDownloaded" "100"','"BytesDownloaded" "99"'))
+    Check 'pending-orphan' $false 1 0 0 0
+    $p=((& dotnet $Engine --steam-lifecycle-fixture $root).Substring('STEAMPATCH_LIFECYCLE '.Length)|ConvertFrom-Json)
+    if($p.QueuedUpdates -ne 1 -or $p.ActiveOrUncertainTransfers -ne 0 -or !($p.Blockers.Kind -contains 'ambiguous-duplicate')){throw 'Pending orphan classification differs'}
     Write-Output "STEAMPATCH_LIFECYCLE_ACCEPTANCE_PASS cases=$passed"
 }finally{if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}}

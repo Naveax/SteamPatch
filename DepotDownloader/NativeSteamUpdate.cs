@@ -28,6 +28,8 @@ namespace DepotDownloader
             if (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded) return false;
             return true;
         }
+        internal static bool TargetReady(SteamLibrary.InstalledGame game)
+            => game.StateFlags == 6 || (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded);
         internal enum Admission { Ready, Wait, Invalid }
 
         internal static async Task<UpdateBatch.Outcome> ExecuteAsync(PublicBuildBinding target, Action<string> report, CancellationToken token, string queueRoot)
@@ -38,7 +40,8 @@ namespace DepotDownloader
                 var games = SteamLibrary.Discover(root);
                 var matches = games.Where(g => g.AppId == target.App && Directory.Exists(g.Directory)).ToArray();
                 if (matches.Length != 1 || matches[0].Branch != "public") return Admission.Invalid;
-                return (matches[0].StateFlags & 64UL) == 0 && !games.Any(g => OtherTransfer(g, target.App)) ? Admission.Ready : Admission.Wait;
+                // Even a target's existing transfer must not be restarted by this app.
+                return TargetReady(matches[0]) && !games.Any(g => OtherTransfer(g, target.App)) ? Admission.Ready : Admission.Wait;
             }
             var watch = Stopwatch.StartNew();
             var receipt = NativeSteamReceipt.Load(queueRoot);
@@ -107,7 +110,10 @@ namespace DepotDownloader
                 !OtherTransfer(installed with { StateFlags = 4, BytesToDownload = 10 }, app) ||
                 !OtherTransfer(installed with { StateFlags = 0 }, app) ||
                 OtherTransfer(installed with { AppId = app, StateFlags = 1026 }, app)) return 1;
-            Console.WriteLine("NATIVE_QUEUE_CLASSIFICATION_PASS cases=6");
+            if (!TargetReady(installed) || !TargetReady(installed with { StateFlags = 6, BytesToDownload = 10 }) ||
+                TargetReady(installed with { StateFlags = 1026 }) || TargetReady(installed with { StateFlags = 64 }) ||
+                TargetReady(installed with { StateFlags = 4, BytesToDownload = 10 })) return 1;
+            Console.WriteLine("NATIVE_QUEUE_CLASSIFICATION_PASS cases=11");
             int sent = 0, checks = 0, reads = 0;
             var cursor = new SteamClientEvidence.Cursor(0, "fixture", 0, "fixture");
             var done = SteamClientEvidence.Observation.Completed;

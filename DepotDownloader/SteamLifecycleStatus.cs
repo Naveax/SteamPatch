@@ -15,7 +15,8 @@ namespace DepotDownloader
     {
         internal record Result(bool ClientRunning, int Libraries, int Installations, int PendingTransfers,
             int StagingEntries, int RecoveryEntries, int UnreadableEntries, bool InventoryCertain, bool MayRequestShutdown, bool MutationAuthorized,
-            Blocker[] Blockers);
+            Blocker[] Blockers, int QueuedUpdates, int ActiveOrUncertainTransfers, int MissingPayloadRecords, int DuplicateInstalledApps);
+        internal record InventoryRecord(uint App, string Payload, bool Exists, bool Pending, bool Recovery);
         internal record Blocker(uint? App, string Kind, ulong? Flags = null, ulong? DownloadRemaining = null, ulong? StageRemaining = null);
         static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         static bool Present(string path)
@@ -53,15 +54,18 @@ namespace DepotDownloader
             bool active = clientRunning(), certain = true;
             int transfers = 0, staging = 0, recovery = 0, installations = 0, unreadable = 0;
             var blockers = new List<Blocker>();
+            var records = new List<InventoryRecord>();
+            int queued = 0, missing = 0, duplicateInstalled = 0;
             void Note(Blocker b) { if (blockers.Count < 1000) blockers.Add(b); }
             var libs = new HashSet<string>(Comparer) { Path.GetFullPath(steamRoot) };
             var index = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
             try
             {
-                if (Present(index))
+                byte[] indexSnapshot = Present(index) ? HandoffCommit.ReadProtected(index) : null;
+                if (indexSnapshot != null)
                 {
                     var vdf = new KeyValue();
-                    using var input = new MemoryStream(HandoffCommit.ReadProtected(index), false);
+                    using var input = new MemoryStream(indexSnapshot, false);
                     if (!vdf.ReadAsText(input)) throw new InvalidDataException("Invalid library index.");
                     foreach (var e in vdf.Children)
                     {
@@ -71,7 +75,7 @@ namespace DepotDownloader
                         libs.Add(Path.GetFullPath(p));
                     }
                 }
-                var seen = new HashSet<uint>();
+
                 foreach (string lib in libs)
                 {
                     var apps = Path.Combine(lib, "steamapps");
@@ -93,15 +97,17 @@ namespace DepotDownloader
                                 if (!state.ReadAsText(input)) throw new InvalidDataException("Invalid ACF.");
                             if (!string.Equals(state.Name, "AppState", StringComparison.OrdinalIgnoreCase) ||
                                 state.Children.GroupBy(k => k.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() != 1) ||
-                                !uint.TryParse(state["appid"].Value, out var app) || app == 0 || !seen.Add(app) ||
+                                !uint.TryParse(state["appid"].Value, out var app) || app == 0 ||
                                 !Path.GetFileName(file).Equals($"appmanifest_{app}.acf", StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Ambiguous installed app.");
                             ulong flags = Number(state, "StateFlags"), download = Number(state, "BytesToDownload", true),
                                 downloaded = Number(state, "BytesDownloaded", true), stage = Number(state, "BytesToStage", true),
                                 staged = Number(state, "BytesStaged", true), stagingSize = Number(state, "StagingSize", true);
-                            if (Pending(flags, download, downloaded, stage, staged, stagingSize))
+                            bool pending = Pending(flags, download, downloaded, stage, staged, stagingSize);
+                            if (pending)
                             {
                                 transfers++;
+                                if (flags == 6 && stage == staged && stagingSize == 0) queued++;
                                 Note(new(app, "pending", flags, download >= downloaded ? download - downloaded : null, stage >= staged ? stage - staged : null));
                             }
                             string folder = state["installdir"].Value;
@@ -109,7 +115,12 @@ namespace DepotDownloader
                                 throw new InvalidDataException("Invalid installed folder.");
                             string root = Path.Combine(apps, "common", folder);
                             LowSpacePatch.GuardPath(Path.Combine(apps, "common"), folder);
-                            if (Present(Path.Combine(root, ".steampatch-lab")) || Present(Path.Combine(root, ".steampatch-lock")) || Present(Path.Combine(root, ".DepotDownloader"))) recovery++;
+                            bool exists = Directory.Exists(root);
+                            bool pendingRecovery = Present(Path.Combine(root, ".steampatch-lab")) ||
+                                Present(Path.Combine(root, ".steampatch-lock")) || Present(Path.Combine(root, ".DepotDownloader"));
+                            if (pendingRecovery) recovery++;
+                            if (!exists) { missing++; Note(new(app, "missing-payload")); }
+                            records.Add(new(app, root, exists, pending, pendingRecovery));
                             if (!HandoffCommit.ReadProtected(file).AsSpan().SequenceEqual(data)) certain = false;
                         }
                         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
@@ -121,12 +132,25 @@ namespace DepotDownloader
                         }
                     }
                 }
+                foreach (var group in records.GroupBy(r => r.App).Where(g => g.Count() > 1))
+                {
+                    var live = group.Count(r => r.Exists);
+                    if (live > 1) { duplicateInstalled++; Note(new(group.Key, "duplicate-installed")); }
+                    else if (live == 1 && group.All(r => r.Exists || (!r.Pending && !r.Recovery)))
+                        Note(new(group.Key, "historical-duplicate"));
+                    else Note(new(group.Key, "ambiguous-duplicate"));
+                    // This is diagnostic classification, not permission to ignore Steam records.
+                    certain = false;
+                }
+                if (records.Where(r => r.Exists).GroupBy(r => r.Payload, Comparer).Any(g => g.Count() > 1)) certain = false;
+                if ((indexSnapshot == null) != !Present(index) ||
+                    (indexSnapshot != null && !HandoffCommit.ReadProtected(index).AsSpan().SequenceEqual(indexSnapshot))) certain = false;
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or OverflowException) { certain = false; }
             bool finalActive = clientRunning();
             if (active != finalActive) certain = false;
             return new(finalActive, libs.Count, installations, transfers, staging, recovery, unreadable, certain,
-                finalActive && certain && transfers == 0 && staging == 0 && recovery == 0, false, blockers.ToArray());
+                finalActive && certain && transfers == 0 && staging == 0 && recovery == 0 && missing == 0, false, blockers.ToArray(), queued, transfers - queued, missing, duplicateInstalled);
         }
         internal static int Report(string root)
         {

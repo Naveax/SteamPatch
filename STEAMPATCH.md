@@ -320,5 +320,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Desktop low-space analysis can explicitly initiate the one-time QR login before planning or use anonymous mode when the user declines. Actual QR authentication still requires user approval. Previous exact CI 49377705260 Windows/Linux SUCCESS.
 - No live Steam installation was changed. New overlay and native tests are scoped synthetic tests, not live game acceptance.
 
+## Historical inventory classification and native target admission
+- Global lifecycle snapshot now classifies missing payload records, historical duplicates with one extant payload, duplicate extant installations and ambiguous duplicates separately. The library index is rechecked against the bytes actually parsed. Missing or ambiguous inventory never grants shutdown or mutation authority.
+- Native Steam fallback does not dispatch another validation request while the selected target has an existing active or uncertain transfer. Eleven target/other-app classification checks pass; native receipt and orchestration selftests remain green. This does not authorize direct low-space mutation.
+- Ten read-only lifecycle fixture cases pass, including historical duplicate, two extant duplicates and pending orphan. Actual Steamworks app 228980 readback selected the unique extant installation, build 27272748, eight depots; both original ACF SHA256 hashes unchanged. This is metadata readback only, not a new client acknowledgement or payload audit.
+- Actual snapshot: 54 ACF records in two libraries, 22 missing payload records, five queued updates, one active-or-uncertain transfer, no unreadable records, no duplicate extant app IDs. Global shutdown gate remains closed. Prior CI 49378778335 in progress at observation; no duplicate CI triggered.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.
