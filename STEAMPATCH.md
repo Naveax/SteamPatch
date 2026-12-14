@@ -342,5 +342,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows physical disk acceptance now has a hosted-only test using a newly created 128 MiB VHDX and verified NTFS partition. It refuses local execution, nonvirtual or system disks, unexpected capacity/identity and nonempty workspaces. The dense overwrite and real disk-full recovery probe is shared with ext4; both probes check a bounded filesystem before writing. Compiled locally; hosted physical test pending.
 - Prior exact CI 49403073074 Windows/Linux SUCCESS. Live low-space mutation remains disabled.
 
+## Physical disk acceptance and bounded donor planning
+- Hosted CI 49406318438 reported the real disposable NTFS disk-full test and disposable ext4 disk-full test successful. Both tests ran on separate bounded filesystem images, not the user's host disk. Full hosted job completion must still be checked.
+- Donor indexing guards consecutive source paths once during construction, rechecks every actual read, accepts cancellation during indexing and candidate validation, and explicitly reports per-key truncation. Read-only estimates hash candidate bytes through the existing pooled matcher instead of allocating a returned payload per candidate.
+- Local Windows regression 2055/2055 PASS (11 donor-index checks). No measured large-game speedup claimed yet. Live low-space integration is still not accepted.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

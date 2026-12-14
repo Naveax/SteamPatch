@@ -1249,7 +1249,22 @@ try
     Check(donorIndex.TryRead(donorBlock)==null,"bounded donor rehash rejects changed bytes");passed++;
     var absent=new CrossFileIndex(donorRoot,new[]{donor with{Name="missing.bin"}},1);
     Check(absent.SourceCount==0&&absent.TryRead(donorBlock)==null,"missing donor fallback");passed++;
-    Console.WriteLine("BOUNDED_DONOR_INDEX_PASS 6 cases");
+    Check(!donorIndex.HasMatching(donorBlock),"planner rejects changed donor");passed++;
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),donorData);
+    Check(donorIndex.HasMatching(donorBlock)&&!donorIndex.HasMatching(donorBlock with{Hash=new byte[20]}),"planner verifies donor without returned payload");passed++;
+    var keyCap=new CrossFileIndex(donorRoot,Enumerable.Repeat(donor,33),33);
+    Check(keyCap.SourceCount==32&&keyCap.Truncated&&keyCap.HasMatching(donorBlock),"per-key truncation is reported");passed++;
+    using(var stop=new CancellationTokenSource())
+    {
+        stop.Cancel();
+        bool cancelled=false;
+        try{_=new CrossFileIndex(donorRoot,new[]{donor},token:stop.Token);}catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled,"donor construction cancellation");passed++;
+        cancelled=false;
+        try{donorIndex.HasMatching(donorBlock,stop.Token);}catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled,"donor matching cancellation");passed++;
+    }
+    Console.WriteLine("BOUNDED_DONOR_INDEX_PASS 11 cases");
     string unchangedPath=Path.Combine(root,"unchanged-no-write.bin");
     byte[] unchangedData=new byte[4096];new Random(72019).NextBytes(unchangedData);
     File.WriteAllBytes(unchangedPath,unchangedData);

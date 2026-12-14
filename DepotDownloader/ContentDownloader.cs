@@ -904,7 +904,7 @@ namespace DepotDownloader
                         .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
                         .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
                             new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
-                    donors = new CrossFileIndex(scanRoot, donorSources);
+                    donors = new CrossFileIndex(scanRoot, donorSources, token: cts.Token);
                 }
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors);
                 ObsoletePlan.Result obsolete = null;
@@ -1344,7 +1344,7 @@ namespace DepotDownloader
                 crossFile = new CrossFileIndex(depot.InstallDir, depotFilesData.previousManifest.Files
                     .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget) && !protectedNames.Contains(Path.GetFullPath(Path.Combine(depot.InstallDir, f.FileName))))
                     .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
-                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))));
+                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))), token: cts.Token);
             }
             var parallelOptions = new ParallelOptions
             {

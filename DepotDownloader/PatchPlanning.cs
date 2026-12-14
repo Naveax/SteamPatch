@@ -85,7 +85,7 @@ namespace DepotDownloader
                     else
                     {
                         compressed = checked(compressed + c.CompressedLength);
-                        if (donors?.TryRead(b) != null) donorBytes = checked(donorBytes + b.Length);
+                        if (donors?.HasMatching(b, token) == true) donorBytes = checked(donorBytes + b.Length);
                     }
                 }
             }
