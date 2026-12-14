@@ -240,5 +240,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows local acceptance: 3 positive and 17 denial cases; fixture file digests unchanged. Actual Stick Fight installed build 24952802 and two exact depot manifests passed local metadata readback. This is not fresh payload verification or Steam client recognition of a changed build.
 - Previous exact automatic fixture delivery CI 49163468341 Windows/Linux SUCCESS. Live mutation remains disabled.
 
+## One-click authenticated library scan
+- Scan starts QR login only when no saved session exists, then scans the library on the same authenticated connection. An existing saved session is reused; no QR on each game. Actual account reuse is not yet accepted on the test machine.
+- Scan protocol now binds begin/end counts, unique AppIDs and allowed statuses. Progress uses the completed-game count; incomplete, duplicate or malformed records cannot produce a completed scan. Failed scans clear partial results.
+- Local compressed single-EXE desktop selftest (32 installed games, QR protocol, update filter, incomplete and duplicate scan denials) and DPAPI selftest passed. Portable and desktop builds passed with zero warnings/errors. Live update controls remain disabled.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

@@ -52,13 +52,13 @@ namespace DepotDownloader
                 DesktopSession.Forget();
                 return 0;
             }
-            if (DesktopProtocol.Persistent && args.Length == 1 && args[0] is "--desktop-login" or "--desktop-scan")
+            if (DesktopProtocol.Persistent && args.Length == 1 && args[0] is "--desktop-login" or "--desktop-scan" or "--desktop-scan-login")
             {
                 AccountSettingsStore.LoadFromFile("steampatch-account-v1.dpapi", false);
                 try
                 {
-                    if (!DesktopSession.Connect(args[0] == "--desktop-login")) return 1;
-                    if (args[0] == "--desktop-scan") await ContentDownloader.ScanDesktopUpdates().ConfigureAwait(false);
+                    if (!DesktopSession.Connect(args[0] is "--desktop-login" or "--desktop-scan-login")) return 1;
+                    if (args[0] is "--desktop-scan" or "--desktop-scan-login") await ContentDownloader.ScanDesktopUpdates().ConfigureAwait(false);
                     return 0;
                 }
                 finally { ContentDownloader.ShutdownSteam3(); }

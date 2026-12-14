@@ -626,6 +626,7 @@ namespace DepotDownloader
             while (steam3.Licenses == null && DateTime.UtcNow < deadline) await Task.Delay(100).ConfigureAwait(false);
             if (steam3.Licenses == null) throw new ContentDownloaderException("Steam account license list unavailable.");
             var games = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => Directory.Exists(g.Directory)).GroupBy(g => g.AppId).ToArray();
+            Console.WriteLine("STEAMPATCH_UI_SCAN_BEGIN " + games.Length);
             foreach (var group in games)
             {
                 var game = group.First();

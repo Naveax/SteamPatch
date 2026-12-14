@@ -35,6 +35,10 @@ namespace DepotDownloader
         readonly HashSet<uint> available = new();
         readonly Label accountStatus = new();
         bool scanComplete;
+        bool receivingScan;
+        bool scanProtocolInvalid;
+        int scanTotal;
+        readonly HashSet<uint> scanSeen = new();
         readonly RichTextBox journal = new();
         readonly Dictionary<uint, string> observations = new();
         List<SteamLibrary.InstalledGame> inventory = [];
@@ -78,12 +82,25 @@ namespace DepotDownloader
                                    !app.journal.Text.Contains("Steam oturumu onaylandı.") || app.journal.Text.Contains("example.invalid"))
                                     throw new InvalidOperationException("Private QR worker protocol smoke failed.");
                                 uint fixture = app.inventory[0].AppId;
+                                app.HandleLine("STEAMPATCH_UI_SCAN_BEGIN 1");
                                 app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "available" }));
                                 app.onlyUpdates.Checked = true;
                                 if (app.games.Rows.Count != 1 || app.copy.Enabled || app.updateAll.Enabled) throw new InvalidOperationException("Update filter or mutation gate failed.");
                                 app.onlyUpdates.Checked = false;
+                                app.HandleLine("STEAMPATCH_UI_SCAN_COMPLETE 1");
+                                if (!app.scanComplete || app.scanProtocolInvalid) throw new InvalidOperationException("Complete scan rejected.");
+                                app.scanComplete = false; app.receivingScan = false; app.scanProtocolInvalid = false;
+                                app.HandleLine("STEAMPATCH_UI_SCAN_BEGIN 2");
                                 app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "unknown" }));
                                 if (app.available.Count != 0) throw new InvalidOperationException("Unknown update status promoted.");
+                                app.HandleLine("STEAMPATCH_UI_SCAN_COMPLETE 2");
+                                if (app.scanComplete || !app.scanProtocolInvalid) throw new InvalidOperationException("Incomplete scan accepted.");
+                                app.scanComplete = false; app.receivingScan = false; app.scanProtocolInvalid = false;
+                                app.HandleLine("STEAMPATCH_UI_SCAN_BEGIN 2");
+                                string record = "STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "current" });
+                                app.HandleLine(record); app.HandleLine(record);
+                                app.HandleLine("STEAMPATCH_UI_SCAN_COMPLETE 2");
+                                if (app.scanComplete || !app.scanProtocolInvalid) throw new InvalidOperationException("Duplicate scan record accepted.");
                                 Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS updateFilter=PASS");
                                 result = 0;
                             }
@@ -312,16 +329,35 @@ namespace DepotDownloader
             // Never retain raw authentication output, account names, QR text or URLs.
             if (line.StartsWith("STEAMPATCH_UI_QR ", StringComparison.Ordinal)) { ShowQr(line[17..]); status.Text = "Steam hesabı onayı bekleniyor"; return; }
             if (line == "STEAMPATCH_UI_RELOGIN_REQUIRED") { accountStatus.Text = "Tekrar giriş gerekli"; lastError = "Steam girişi gerekli. Giriş düğmesini kullanın."; return; }
+            if (line.StartsWith("STEAMPATCH_UI_SCAN_BEGIN ", StringComparison.Ordinal))
+            {
+                if (receivingScan || scanComplete || !int.TryParse(line["STEAMPATCH_UI_SCAN_BEGIN ".Length..], out var total) || total < 0 || total > 100000)
+                { scanProtocolInvalid = true; return; }
+                scanTotal = total; scanSeen.Clear(); receivingScan = true;
+                progress.Style = ProgressBarStyle.Continuous; progress.Value = 0;
+                return;
+            }
             if (line.StartsWith("STEAMPATCH_UI_UPDATE ", StringComparison.Ordinal))
             {
                 using var doc = JsonDocument.Parse(line["STEAMPATCH_UI_UPDATE ".Length..]); var value = doc.RootElement;
                 uint id = value.GetProperty("AppId").GetUInt32(); string state = value.GetProperty("Status").GetString();
+                if (!receivingScan || id == 0 || state is not ("available" or "current" or "local-pending" or "unknown") ||
+                   !scanSeen.Add(id) || scanSeen.Count > scanTotal)
+                { scanProtocolInvalid = true; return; }
+                progress.Value = scanTotal == 0 ? 0 : (int)(100L * scanSeen.Count / scanTotal);
+                status.Text = $"Tarama {scanSeen.Count}/{scanTotal}";
                 observations[id] = state == "available" ? "Güncelleme var" : state == "current" ? "Kurulu manifestler güncel" : state == "local-pending" ? "Steam yerel işlem bekliyor" : "Doğrulanamadı";
                 if (state == "available" || state == "local-pending") available.Add(id); else available.Remove(id);
                 updates.Text = available.Count.ToString(); ShowGames(); return;
             }
-            if (line.StartsWith("STEAMPATCH_UI_SCAN_COMPLETE ", StringComparison.Ordinal)) { scanComplete = true; Log("Kütüphane taraması tamamlandı."); return; }
-            if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; Log("Steam oturumu onaylandı."); return; }
+            if (line.StartsWith("STEAMPATCH_UI_SCAN_COMPLETE ", StringComparison.Ordinal))
+            {
+                if (!receivingScan || scanProtocolInvalid || !int.TryParse(line["STEAMPATCH_UI_SCAN_COMPLETE ".Length..], out var total) ||
+                   total != scanTotal || scanSeen.Count != total)
+                { scanProtocolInvalid = true; receivingScan = false; return; }
+                receivingScan = false; scanComplete = true; Log("Kütüphane taraması tamamlandı."); return;
+            }
+            if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; accountStatus.Text = DesktopSession.Exists ? "Bağlı" : "Onaylandı"; Log("Steam oturumu onaylandı."); return; }
 
             if (line.StartsWith("STEAMPATCH_COPY ", StringComparison.Ordinal)) { Log("İzole oyun kopyası doğrulandı."); return; }
             if (line.StartsWith("STEAMPATCH_OVERLAY ", StringComparison.Ordinal)) { Log("Depot çakışmaları doğrulandı."); return; }
@@ -350,7 +386,7 @@ namespace DepotDownloader
                 throw new InvalidOperationException("SteamPatch.exe üzerinden başlatın.");
             info.ArgumentList.Add("--desktop-worker");
             var argv = args.ToArray();
-            if (argv.Length > 0 && argv[0] is "--desktop-login" or "--desktop-scan" or "--desktop-forget")
+            if (argv.Length > 0 && argv[0] is "--desktop-login" or "--desktop-scan" or "--desktop-scan-login" or "--desktop-forget")
                 info.ArgumentList.Add("--desktop-session");
             foreach (var arg in argv) info.ArgumentList.Add(arg);
             using var p = new Process { StartInfo = info };
@@ -360,7 +396,7 @@ namespace DepotDownloader
             {
                 while (await reader.ReadLineAsync() is { } line)
                 {
-                    try { HandleLine(line); } catch { lastError = "İşlem çıktısı okunamadı."; }
+                    try { HandleLine(line); } catch { if (line.StartsWith("STEAMPATCH_UI_UPDATE ", StringComparison.Ordinal)) scanProtocolInvalid = true; lastError = "İşlem çıktısı okunamadı."; }
                 }
             }
             try { await Task.WhenAll(Pump(p.StandardOutput), Pump(p.StandardError), p.WaitForExitAsync()); return p.ExitCode; }
@@ -396,13 +432,18 @@ namespace DepotDownloader
 
         async Task ScanAsync()
         {
-            if (!DesktopSession.Exists) { MessageBox.Show(this, "Önce Steam girişi düğmesine basın. Oturum bu Windows kullanıcısı için saklanır."); return; }
+
             await RunOperation(async () =>
             {
-                scanComplete = false; available.Clear(); observations.Clear(); onlyUpdates.Checked = false; updates.Text = "—";
+                scanComplete = false; receivingScan = false; scanProtocolInvalid = false; scanSeen.Clear(); scanTotal = 0;
+                available.Clear(); observations.Clear(); onlyUpdates.Checked = false; updates.Text = "—";
                 Log("Tüm kurulu oyunlar tek Steam oturumuyla taranıyor.");
-                if (await ExecuteAsync(["--desktop-scan"], Path.GetTempPath()) != 0 || !scanComplete)
+                string operation = DesktopSession.Exists ? "--desktop-scan" : "--desktop-scan-login";
+                if (await ExecuteAsync([operation], Path.GetTempPath()) != 0 || !scanComplete || scanProtocolInvalid)
+                {
+                    scanComplete = false; receivingScan = false; available.Clear(); observations.Clear(); updates.Text = "—";
                     throw new InvalidOperationException("Tarama tamamlanamadı.");
+                }
                 onlyUpdates.Checked = available.Count > 0;
                 Log("Güncelleme veya bekleyen işlem: " + available.Count);
                 Log("Doğrulanamayan oyun: " + observations.Values.Count(v => v == "Doğrulanamadı"));
