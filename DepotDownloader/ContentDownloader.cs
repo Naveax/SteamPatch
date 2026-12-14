@@ -643,6 +643,7 @@ namespace DepotDownloader
                 var game = group.First();
                 string status = "unknown";
                 ulong build = 0;
+                Dictionary<uint, ulong> targetDepots = null;
                 try
                 {
                     if (group.Count() == 1 && game.Depots.Count > 0 && game.Branch == DEFAULT_BRANCH)
@@ -651,6 +652,7 @@ namespace DepotDownloader
                         if (await AccountHasAccess(game.AppId, game.AppId))
                         {
                             build = target.Build;
+                            targetDepots = target.DepotIds().ToDictionary(id => id, id => target.ManifestFor(id));
                             status = DesktopUpdateStatus.Classify(game.BuildId, game.Depots, target, game.UpdateHint);
                             if (status == "current")
                             {
@@ -661,7 +663,7 @@ namespace DepotDownloader
                     }
                 }
                 catch (Exception e) when (e is ContentDownloaderException or InvalidDataException or OperationCanceledException or IOException) { }
-                Console.WriteLine("STEAMPATCH_UI_UPDATE " + System.Text.Json.JsonSerializer.Serialize(new { game.AppId, InstalledBuild = game.BuildId, TargetBuild = build, Status = status, game.UpdateHint }));
+                Console.WriteLine("STEAMPATCH_UI_UPDATE " + System.Text.Json.JsonSerializer.Serialize(new { game.AppId, InstalledBuild = game.BuildId, TargetBuild = build, TargetDepots = targetDepots, Status = status, game.UpdateHint }));
             }
             Console.WriteLine("STEAMPATCH_UI_SCAN_COMPLETE " + games.Length);
         }

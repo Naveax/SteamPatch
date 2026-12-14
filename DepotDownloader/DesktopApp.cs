@@ -33,6 +33,8 @@ namespace DepotDownloader
         readonly Button refresh = new(), scan = new(), copy = new(), cancel = new(), login = new(), forget = new(), updateAll = new();
         readonly CheckBox onlyUpdates = new();
         readonly HashSet<uint> available = new();
+        readonly Dictionary<uint, PublicBuildBinding> nativeTargets = new();
+        CancellationTokenSource nativeCancellation;
         readonly Label accountStatus = new();
         bool scanComplete;
         bool receivingScan;
@@ -83,12 +85,13 @@ namespace DepotDownloader
                                     throw new InvalidOperationException("Private QR worker protocol smoke failed.");
                                 uint fixture = app.inventory[0].AppId;
                                 app.HandleLine("STEAMPATCH_UI_SCAN_BEGIN 1");
-                                app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "available" }));
+                                app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "available", TargetBuild = 42u, TargetDepots = new Dictionary<uint, ulong> { { 1004, 123 } } }));
                                 app.onlyUpdates.Checked = true;
                                 if (app.games.Rows.Count != 1 || app.copy.Enabled || app.updateAll.Enabled) throw new InvalidOperationException("Update filter or mutation gate failed.");
                                 app.onlyUpdates.Checked = false;
                                 app.HandleLine("STEAMPATCH_UI_SCAN_COMPLETE 1");
                                 if (!app.scanComplete || app.scanProtocolInvalid) throw new InvalidOperationException("Complete scan rejected.");
+                                if (!app.updateAll.Enabled || !app.copy.Enabled) throw new InvalidOperationException("Native update controls were not enabled after bound scan.");
                                 app.scanComplete = false; app.receivingScan = false; app.scanProtocolInvalid = false;
                                 app.HandleLine("STEAMPATCH_UI_SCAN_BEGIN 2");
                                 app.HandleLine("STEAMPATCH_UI_UPDATE " + JsonSerializer.Serialize(new { AppId = fixture, Status = "unknown" }));
@@ -184,7 +187,9 @@ namespace DepotDownloader
             result.Dock = DockStyle.Fill; result.ForeColor = Muted; result.AutoEllipsis = true;
             Style(scan, "Güncellemeleri tara", true); scan.Click += async (_, _) => await ScanAsync();
             Style(copy, "Seçilen oyunu güncelle", true);
+            copy.Click += async (_, _) => await NativeUpdateAsync(false);
             Style(updateAll, "Tüm oyunları güncelle", true);
+            updateAll.Click += async (_, _) => await NativeUpdateAsync(true);
             side.Controls.Add(detail, 0, 0); side.Controls.Add(result, 0, 1); side.Controls.Add(scan, 0, 2); side.Controls.Add(copy, 0, 3); side.Controls.Add(updateAll, 0, 4);
             var activity = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Margin = new Padding(0, 8, 0, 3) };
             activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 31)); activity.RowStyles.Add(new RowStyle(SizeType.Absolute, 0)); activity.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -194,7 +199,7 @@ namespace DepotDownloader
             journal.Dock = DockStyle.Fill; journal.BackColor = Bg; journal.ForeColor = Ink; journal.ReadOnly = true; journal.BorderStyle = BorderStyle.None; journal.Font = new Font("Consolas", 9);
             activity.Controls.Add(qrText, 0, 0); activity.Controls.Add(journal, 0, 2);
             side.Controls.Add(activity, 0, 5);
-            var liveNote = new Label { Text = "Doğrudan güncelleme motoru henüz kabul edilmedi. Tarama açık; canlı yazma kapalı.", Dock = DockStyle.Fill, ForeColor = Muted };
+            var liveNote = new Label { Text = "Steam modu: Steam kendi günceller. Düşük alan motoru henüz kapalı.", Dock = DockStyle.Fill, ForeColor = Muted };
             side.Controls.Add(liveNote, 0, 6);
             body.Controls.Add(side, 1, 0); root.Controls.Add(body, 0, 3);
             var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(0, 12, 0, 3) };
@@ -257,7 +262,7 @@ namespace DepotDownloader
             try
             {
                 inventory = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => Directory.Exists(g.Directory)).OrderByDescending(g => g.UpdateHint).ThenBy(g => g.Name).ToList();
-                observations.Clear(); available.Clear(); scanComplete = false; onlyUpdates.Checked = false;
+                observations.Clear(); available.Clear(); nativeTargets.Clear(); scanComplete = false; onlyUpdates.Checked = false;
                 count.Text = inventory.Count.ToString(); updates.Text = "—"; ShowGames();
                 status.Text = inventory.Count == 0 ? "Kurulu Steam oyunu bulunamadı." : "Kitaplık hazır";
             }
@@ -284,7 +289,7 @@ namespace DepotDownloader
             result.Text = g == null ? "" : observations.TryGetValue(g.AppId, out var s) ? s : "Build " + g.BuildId + "  |  " + g.Branch;
             try { free.Text = g == null ? "—" : FormatBytes(DiskBudget.Query(g.Directory).FreeBytes); } catch { free.Text = "—"; }
             scan.Enabled = !busy && inventory.Count > 0;
-            copy.Enabled = false; updateAll.Enabled = false; login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
+            copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && nativeTargets.Count > 0; login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
             refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy;
         }
 
@@ -347,7 +352,14 @@ namespace DepotDownloader
                 progress.Value = scanTotal == 0 ? 0 : (int)(100L * scanSeen.Count / scanTotal);
                 status.Text = $"Tarama {scanSeen.Count}/{scanTotal}";
                 observations[id] = state == "available" ? "Güncelleme var" : state == "current" ? "Kurulu manifestler güncel" : state == "local-pending" ? "Steam yerel işlem bekliyor" : "Doğrulanamadı";
-                if (state == "available" || state == "local-pending") available.Add(id); else available.Remove(id);
+                nativeTargets.Remove(id);
+                if (state == "available" || state == "local-pending")
+                {
+                    available.Add(id);
+                    if (value.TryGetProperty("TargetBuild", out var build) && value.TryGetProperty("TargetDepots", out var depots) && depots.ValueKind == JsonValueKind.Object)
+                        nativeTargets.Add(id, new PublicBuildBinding(id, build.GetUInt32(), depots.Deserialize<Dictionary<uint, ulong>>()));
+                }
+                else available.Remove(id);
                 updates.Text = available.Count.ToString(); ShowGames(); return;
             }
             if (line.StartsWith("STEAMPATCH_UI_SCAN_COMPLETE ", StringComparison.Ordinal))
@@ -355,7 +367,7 @@ namespace DepotDownloader
                 if (!receivingScan || scanProtocolInvalid || !int.TryParse(line["STEAMPATCH_UI_SCAN_COMPLETE ".Length..], out var total) ||
                    total != scanTotal || scanSeen.Count != total)
                 { scanProtocolInvalid = true; receivingScan = false; return; }
-                receivingScan = false; scanComplete = true; Log("Kütüphane taraması tamamlandı."); return;
+                receivingScan = false; scanComplete = true; SelectGame(); Log("Kütüphane taraması tamamlandı."); return;
             }
             if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; accountStatus.Text = DesktopSession.Exists ? "Bağlı" : "Onaylandı"; Log("Steam oturumu onaylandı."); return; }
 
@@ -405,6 +417,12 @@ namespace DepotDownloader
 
         void StopWorker()
         {
+            if (nativeCancellation != null)
+            {
+                nativeCancellation.Cancel();
+                Log("Takip durduruldu; Steam'in kendi işlemi iptal edilmedi.");
+                return;
+            }
             if (worker == null || worker.HasExited) return;
             if (MessageBox.Show(this, "İşlem durdurulsun mu? Kopya ve kurtarma kayıtları korunur.", "Durdur", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             try { worker.Kill(entireProcessTree: true); } catch { Log("İşlem zaten sona ermiş olabilir."); }
@@ -426,7 +444,53 @@ namespace DepotDownloader
             {
                 if (await ExecuteAsync([logout ? "--desktop-forget" : "--desktop-login"], Path.GetTempPath()) != 0) throw new InvalidOperationException("Hesap işlemi başarısız.");
                 accountStatus.Text = logout ? "Giriş yapılmadı" : "Bağlı";
-                if (logout) { observations.Clear(); available.Clear(); scanComplete = false; onlyUpdates.Checked = false; updates.Text = "—"; }
+                if (logout) { observations.Clear(); available.Clear(); nativeTargets.Clear(); scanComplete = false; onlyUpdates.Checked = false; updates.Text = "—"; }
+            });
+        }
+
+        async Task NativeUpdateAsync(bool all)
+        {
+            if (busy || !scanComplete) return;
+            var selected = Selected;
+            var targets = nativeTargets.Values.Where(t => all || t.App == selected?.AppId).OrderBy(t => t.App).ToArray();
+            if (targets.Length == 0) return;
+            if (MessageBox.Show(this, "Steam kendi doğrulama ve güncelleme işlemini yapacak. Normal Steam disk alanı gereksinimi geçerlidir. Diğer aktarımlar bitene kadar beklenir. Düşük alan modu değildir. Devam edilsin mi?", "Steam güncelleme modu", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            await RunOperation(async () =>
+            {
+                string queueRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamPatch");
+                LowSpacePatch.GuardMetadata(queueRoot); Directory.CreateDirectory(queueRoot);
+                string queueLock = Path.Combine(queueRoot, "native-queue.lock");
+                LowSpacePatch.GuardMetadata(queueLock);
+                using var held = File.Open(queueLock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                LowSpacePatch.RequireSingleLink(held);
+                using var cts = new CancellationTokenSource();
+                nativeCancellation = cts;
+                try
+                {
+                    int completed = 0;
+                    foreach (var target in targets)
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        Log("App " + target.App + " — Steam işlemi");
+                        var outcome = await Task.Run(() => NativeSteamUpdate.ExecuteAsync(target, message =>
+                        {
+                            if (!IsDisposed) BeginInvoke((Action)(() => status.Text = message));
+                        }, cts.Token));
+                        if (outcome != UpdateBatch.Outcome.Verified)
+                        {
+                            observations[target.App] = "Steam tamamlanması doğrulanamadı";
+                            throw new InvalidOperationException("Steam sonucu doğrulanamadı; diğer oyunlar başlatılmadı.");
+                        }
+                        observations[target.App] = "Steam güncel — doğrulandı";
+                        available.Remove(target.App); nativeTargets.Remove(target.App);
+                        updates.Text = available.Count.ToString();
+                        Log("App " + target.App + " — Steam tamamlanma kaydı doğrulandı.");
+                        progress.Style = ProgressBarStyle.Continuous;
+                        progress.Value = ++completed * 100 / targets.Length;
+                        ShowGames();
+                    }
+                }
+                finally { nativeCancellation = null; }
             });
         }
 
@@ -436,12 +500,12 @@ namespace DepotDownloader
             await RunOperation(async () =>
             {
                 scanComplete = false; receivingScan = false; scanProtocolInvalid = false; scanSeen.Clear(); scanTotal = 0;
-                available.Clear(); observations.Clear(); onlyUpdates.Checked = false; updates.Text = "—";
+                available.Clear(); nativeTargets.Clear(); observations.Clear(); onlyUpdates.Checked = false; updates.Text = "—";
                 Log("Tüm kurulu oyunlar tek Steam oturumuyla taranıyor.");
                 string operation = DesktopSession.Exists ? "--desktop-scan" : "--desktop-scan-login";
                 if (await ExecuteAsync([operation], Path.GetTempPath()) != 0 || !scanComplete || scanProtocolInvalid)
                 {
-                    scanComplete = false; receivingScan = false; available.Clear(); observations.Clear(); updates.Text = "—";
+                    scanComplete = false; receivingScan = false; available.Clear(); nativeTargets.Clear(); observations.Clear(); updates.Text = "—";
                     throw new InvalidOperationException("Tarama tamamlanamadı.");
                 }
                 onlyUpdates.Checked = available.Count > 0;
