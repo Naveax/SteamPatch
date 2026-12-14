@@ -321,7 +321,7 @@ namespace DepotDownloader
             try { free.Text = g == null ? "—" : FormatBytes(DiskBudget.Query(g.Directory).FreeBytes); } catch { free.Text = "—"; }
             scan.Enabled = !busy && inventory.Count > 0;
             plan.Enabled = !busy && g != null && g.Depots.Count > 0 && g.Branch == "public";
-            copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && nativeTargets.Count > 0; login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
+            copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && (nativeTargets.Count > 0 || NativeSteamReceipt.PendingExists(NativeSteamReceipt.DefaultRoot())); login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
             refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy;
         }
 
@@ -552,11 +552,11 @@ namespace DepotDownloader
             if (busy || !scanComplete) return;
             var selected = Selected;
             var targets = nativeTargets.Values.Where(t => all || t.App == selected?.AppId).OrderBy(t => t.App).ToArray();
-            if (targets.Length == 0) return;
+            if (targets.Length == 0 && !NativeSteamReceipt.PendingExists(NativeSteamReceipt.DefaultRoot())) return;
             if (MessageBox.Show(this, "Steam kendi doğrulama ve güncelleme işlemini yapacak. Normal Steam disk alanı gereksinimi geçerlidir. Diğer aktarımlar bitene kadar beklenir. Düşük alan modu değildir. Devam edilsin mi?", "Steam güncelleme modu", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             await RunOperation(async () =>
             {
-                string queueRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SteamPatch");
+                string queueRoot = NativeSteamReceipt.DefaultRoot();
                 LowSpacePatch.GuardMetadata(queueRoot); Directory.CreateDirectory(queueRoot);
                 string queueLock = Path.Combine(queueRoot, "native-queue.lock");
                 LowSpacePatch.GuardMetadata(queueLock);
@@ -566,6 +566,25 @@ namespace DepotDownloader
                 nativeCancellation = cts;
                 try
                 {
+                    var pending = NativeSteamReceipt.Load(queueRoot);
+                    if (pending != null)
+                    {
+                        Log("Önceki Steam işlemi takip ediliyor: " + pending.App);
+                        var prior = await Task.Run(() => NativeSteamUpdate.ExecuteAsync(pending.Target(), message =>
+                        {
+                            if (!IsDisposed) BeginInvoke((Action)(() => status.Text = message));
+                        }, cts.Token, queueRoot));
+                        if (prior != UpdateBatch.Outcome.Verified)
+                            throw new InvalidOperationException("Önceki Steam işlemi doğrulanamadı; yeni istek gönderilmedi.");
+                        targets = targets.Where(t => !NativeSteamReceipt.SameTarget(pending, t)).ToArray();
+                        if (!nativeTargets.TryGetValue(pending.App, out var scanned) || NativeSteamReceipt.SameTarget(pending, scanned))
+                        {
+                            available.Remove(pending.App); nativeTargets.Remove(pending.App);
+                            observations[pending.App] = "Steam güncel — doğrulandı";
+                        }
+                        updates.Text = available.Count.ToString();
+                        ShowGames();
+                    }
                     int completed = 0;
                     foreach (var target in targets)
                     {
@@ -574,7 +593,7 @@ namespace DepotDownloader
                         var outcome = await Task.Run(() => NativeSteamUpdate.ExecuteAsync(target, message =>
                         {
                             if (!IsDisposed) BeginInvoke((Action)(() => status.Text = message));
-                        }, cts.Token));
+                        }, cts.Token, queueRoot));
                         if (outcome != UpdateBatch.Outcome.Verified)
                         {
                             observations[target.App] = "Steam tamamlanması doğrulanamadı";
