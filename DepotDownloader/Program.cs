@@ -69,6 +69,13 @@ namespace DepotDownloader
                 try { return await FixtureBatch.Run(args[1]).ConfigureAwait(false); }
                 catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
             }
+            if (args.Length == 1 && args[0] == "--steam-lifecycle")
+                return SteamLifecycleStatus.Report(SteamLibrary.DefaultRoot());
+            if (args.Length == 2 && args[0] == "--steam-lifecycle-fixture")
+            {
+                Console.WriteLine("STEAMPATCH_LIFECYCLE " + System.Text.Json.JsonSerializer.Serialize(SteamLifecycleStatus.Inspect(args[1], () => true)));
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--capture-client-evidence")
             {
                 try

@@ -36,10 +36,32 @@ namespace DepotDownloader
         {
             [FieldOffset(0)] public uint Mask;
             [FieldOffset(16)] public uint Links;
+            [FieldOffset(32)] public ulong Inode;
+            [FieldOffset(136)] public uint DeviceMajor;
+            [FieldOffset(140)] public uint DeviceMinor;
         }
 
         [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
         static extern int StatxLinux(int fd, string path, int flags, uint mask, out Statx data);
+
+        internal static string HandleIdentity(FileStream file)
+        {
+            RequireSingleLink(file);
+            if (OperatingSystem.IsWindows())
+            {
+                if (!GetFileInformationByHandle(file.SafeFileHandle, out var info)) throw new IOException("File identity unavailable.");
+                return FormattableString.Invariant($"win:{info.Volume:X8}:{info.IndexHigh:X8}{info.IndexLow:X8}:{info.CreationHigh:X8}{info.CreationLow:X8}");
+            }
+            if (OperatingSystem.IsLinux())
+            {
+                const int emptyPath = 0x1000;
+                const uint inodeMask = 0x100;
+                if (StatxLinux(file.SafeFileHandle.DangerousGetHandle().ToInt32(), "", emptyPath, inodeMask, out var info) != 0 ||
+                   (info.Mask & inodeMask) == 0) throw new IOException("File identity unavailable.");
+                return FormattableString.Invariant($"linux:{info.DeviceMajor:X8}:{info.DeviceMinor:X8}:{info.Inode:X16}");
+            }
+            throw new PlatformNotSupportedException("File identity unavailable.");
+        }
 
         internal static void RequireSingleLink(FileStream file)
         {

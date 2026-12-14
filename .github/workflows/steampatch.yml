@@ -34,6 +34,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tests/Invoke-InstalledReadbackAcceptance.ps1
+      - name: Steam lifecycle admission regression
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/Invoke-LifecycleAcceptance.ps1
       - name: Windows reversible delivery rehearsal
         if: runner.os == 'Windows'
         shell: powershell

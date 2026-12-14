@@ -1,0 +1,117 @@
+// This file is subject to the terms and conditions defined
+// in file 'LICENSE', which is part of this source code package.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using SteamKit2;
+
+namespace DepotDownloader
+{
+    // Read-only global admission snapshot. Never grants mutation ownership.
+    internal static class SteamLifecycleStatus
+    {
+        internal record Result(bool ClientRunning, int Libraries, int Installations, int PendingTransfers,
+            int StagingEntries, int RecoveryEntries, int UnreadableEntries, bool InventoryCertain, bool MayRequestShutdown, bool MutationAuthorized);
+        static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        static bool Present(string path)
+        {
+            LowSpacePatch.GuardMetadata(path);
+            return File.Exists(path) || Directory.Exists(path);
+        }
+        static bool Running()
+        {
+            foreach (var name in new[] { "steam", "steamwebhelper", "steam_osx", "steamcmd" })
+            {
+                var ps = Process.GetProcessesByName(name);
+                try { if (ps.Length != 0) return true; } finally { foreach (var p in ps) p.Dispose(); }
+            }
+            return false;
+        }
+        internal static bool Pending(ulong flags, ulong download, ulong downloaded, ulong stage, ulong staged, ulong stagingSize)
+            => (flags & 0x1FC0UL) != 0 || download != downloaded || stage != staged || stagingSize != 0;
+        static ulong Number(KeyValue state, string name, bool optional = false)
+        {
+            var value = state[name].Value;
+            if (optional && value == null) return 0;
+            if (!ulong.TryParse(value, out var n)) throw new InvalidDataException("Invalid Steam lifecycle counter.");
+            return n;
+        }
+        static int CountEntries(string path)
+        {
+            if (!Present(path)) return 0;
+            if (!Directory.Exists(path)) throw new InvalidDataException("Invalid Steam staging directory.");
+            return Directory.EnumerateFileSystemEntries(path).Take(100001).Count();
+        }
+        internal static Result Inspect(string steamRoot, Func<bool> clientRunning = null)
+        {
+            clientRunning ??= Running;
+            bool active = clientRunning(), certain = true;
+            int transfers = 0, staging = 0, recovery = 0, installations = 0, unreadable = 0;
+            var libs = new HashSet<string>(Comparer) { Path.GetFullPath(steamRoot) };
+            var index = Path.Combine(steamRoot, "steamapps", "libraryfolders.vdf");
+            try
+            {
+                if (Present(index))
+                {
+                    var vdf = new KeyValue();
+                    using var input = new MemoryStream(HandoffCommit.ReadProtected(index), false);
+                    if (!vdf.ReadAsText(input)) throw new InvalidDataException("Invalid library index.");
+                    foreach (var e in vdf.Children)
+                    {
+                        if (!uint.TryParse(e.Name, out _)) continue;
+                        string p = e["path"].Value ?? e.Value;
+                        if (string.IsNullOrEmpty(p) || !Path.IsPathFullyQualified(p)) throw new InvalidDataException("Invalid library path.");
+                        libs.Add(Path.GetFullPath(p));
+                    }
+                }
+                var seen = new HashSet<uint>();
+                foreach (string lib in libs)
+                {
+                    var apps = Path.Combine(lib, "steamapps");
+                    if (!Present(apps) || !Directory.Exists(apps)) { certain = false; continue; }
+                    foreach (string name in new[] { "downloading", "temp", "staging" }) staging = checked(staging + CountEntries(Path.Combine(apps, name)));
+                    foreach (string file in Directory.EnumerateFiles(apps, "appmanifest_*.acf"))
+                    {
+                        if (++installations > 100000) throw new InvalidDataException("Inventory limit.");
+                        try
+                        {
+                            var data = HandoffCommit.ReadProtected(file);
+                            var state = new KeyValue();
+                            using (var input = new MemoryStream(data, false))
+                                if (!state.ReadAsText(input)) throw new InvalidDataException("Invalid ACF.");
+                            if (!string.Equals(state.Name, "AppState", StringComparison.OrdinalIgnoreCase) ||
+                                state.Children.GroupBy(k => k.Name, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() != 1) ||
+                                !uint.TryParse(state["appid"].Value, out var app) || app == 0 || !seen.Add(app) ||
+                                !Path.GetFileName(file).Equals($"appmanifest_{app}.acf", StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Ambiguous installed app.");
+                            if (Pending(Number(state, "StateFlags"), Number(state, "BytesToDownload", true), Number(state, "BytesDownloaded", true),
+                                Number(state, "BytesToStage", true), Number(state, "BytesStaged", true), Number(state, "StagingSize", true))) transfers++;
+                            string folder = state["installdir"].Value;
+                            if (string.IsNullOrWhiteSpace(folder) || folder is "." or ".." || folder.IndexOfAny(new[] { '/', '\\', ':' }) >= 0)
+                                throw new InvalidDataException("Invalid installed folder.");
+                            string root = Path.Combine(apps, "common", folder);
+                            LowSpacePatch.GuardPath(Path.Combine(apps, "common"), folder);
+                            if (Present(Path.Combine(root, ".steampatch-lab")) || Present(Path.Combine(root, ".steampatch-lock")) || Present(Path.Combine(root, ".DepotDownloader"))) recovery++;
+                            if (!HandoffCommit.ReadProtected(file).AsSpan().SequenceEqual(data)) certain = false;
+                        }
+                        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+                        { certain = false; unreadable++; }
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or OverflowException) { certain = false; }
+            bool finalActive = clientRunning();
+            if (active != finalActive) certain = false;
+            return new(finalActive, libs.Count, installations, transfers, staging, recovery, unreadable, certain,
+                finalActive && certain && transfers == 0 && staging == 0 && recovery == 0, false);
+        }
+        internal static int Report(string root)
+        {
+            Console.WriteLine("STEAMPATCH_LIFECYCLE " + JsonSerializer.Serialize(Inspect(root)));
+            return 0;
+        }
+    }
+}

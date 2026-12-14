@@ -15,7 +15,7 @@ namespace DepotDownloader
     // a successful process launch alone cannot satisfy it.
     internal static partial class SteamClientEvidence
     {
-        internal record Cursor(long Offset, long CreatedTicks, int AnchorLength, string AnchorSHA256);
+        internal record Cursor(long Offset, string FileIdentity, int AnchorLength, string AnchorSHA256);
         internal enum Observation { Pending, Completed, Failed, Unknown }
         const int MaximumTail = 8 * 1024 * 1024;
         [GeneratedRegex(@"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] AppID (?<app>\d+) (?<event>.*)$", RegexOptions.CultureInvariant)]
@@ -47,14 +47,14 @@ namespace DepotDownloader
                 if (stream.ReadByte() != 10) throw new InvalidDataException("Steam log has an incomplete final record.");
             }
             int n = (int)Math.Min(4096, offset);
-            return new(offset, File.GetCreationTimeUtc(path).Ticks, n, Anchor(stream, offset, n));
+            return new(offset, LowSpacePatch.HandleIdentity(stream), n, Anchor(stream, offset, n));
         }
         internal static Observation Observe(string path, Cursor cursor, PublicBuildBinding target)
         {
             using var stream = Open(path);
             long end = stream.Length;
             if (cursor == null || cursor.Offset < 0 || cursor.AnchorLength != Math.Min(4096, cursor.Offset) ||
-                cursor.Offset > end || end - cursor.Offset > MaximumTail || File.GetCreationTimeUtc(path).Ticks != cursor.CreatedTicks ||
+                cursor.Offset > end || end - cursor.Offset > MaximumTail || LowSpacePatch.HandleIdentity(stream) != cursor.FileIdentity ||
                 !string.Equals(Anchor(stream, cursor.Offset, cursor.AnchorLength), cursor.AnchorSHA256, StringComparison.Ordinal))
                 return Observation.Unknown;
             var bytes = new byte[(int)(end - cursor.Offset)];
@@ -62,8 +62,10 @@ namespace DepotDownloader
             int last = Array.LastIndexOf(bytes, (byte)10);
             if (last < 0 || last != bytes.Length - 1) return Observation.Pending;
             // Recheck original boundary even if the writer rotated or rewrote the log mid-read.
-            if (File.GetCreationTimeUtc(path).Ticks != cursor.CreatedTicks || stream.Length < end ||
-                Anchor(stream, cursor.Offset, cursor.AnchorLength) != cursor.AnchorSHA256) return Observation.Unknown;
+            using var current = Open(path);
+            if (LowSpacePatch.HandleIdentity(current) != cursor.FileIdentity || current.Length != end || stream.Length != end ||
+                Anchor(stream, cursor.Offset, cursor.AnchorLength) != cursor.AnchorSHA256 ||
+                Anchor(current, cursor.Offset, cursor.AnchorLength) != cursor.AnchorSHA256) return Observation.Unknown;
             return Parse(Encoding.UTF8.GetString(bytes, 0, last + 1).Split('\n'), target);
         }
         internal static Observation InspectHistory(string path, PublicBuildBinding target)

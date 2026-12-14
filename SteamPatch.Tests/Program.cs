@@ -1158,7 +1158,13 @@ try
     Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client overwritten log rejected");passed++;
     File.WriteAllText(logPath,"");
     Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client truncated log rejected");passed++;
-    Console.WriteLine("STEAM_CLIENT_EVIDENCE_PASS 15 cases");
+    File.WriteAllText(logPath,evidence);
+    var rotationCursor=SteamClientEvidence.Capture(logPath);
+    var rotated=logPath+".rotated";
+    File.Move(logPath,rotated);
+    File.WriteAllText(logPath,evidence+evidence);
+    Check(SteamClientEvidence.Observe(logPath,rotationCursor,clientTarget)==clientUnknown,"client rotated identical prefix rejected");passed++;
+    Console.WriteLine("STEAM_CLIENT_EVIDENCE_PASS 16 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }
