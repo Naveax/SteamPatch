@@ -3,11 +3,29 @@ using DepotDownloader;
 
 if (args.Length == 2 && args[0] == "--disk-full-probe")
 {
-    if(!OperatingSystem.IsLinux())throw new Exception("Linux disposable volume required.");
+    if(!OperatingSystem.IsLinux()&&!OperatingSystem.IsWindows())throw new Exception("Disposable Linux or Windows volume required.");
     string lab=Path.GetFullPath(args[1]);
     LowSpacePatch.GuardMetadata(lab);
     if(!File.Exists(Path.Combine(lab,".steampatch-diskfull-fixture")))throw new Exception("Missing disposable volume marker.");
-    // The CI wrapper creates an independent 128 MiB ext4 image, not the host volume.
+    // Independent bounded test volume, never a nearly full host volume.
+    if(Directory.EnumerateFileSystemEntries(lab).Any(p=>Path.GetFileName(p)!=".steampatch-diskfull-fixture"&&
+        !(OperatingSystem.IsLinux()&&Path.GetFileName(p)=="lost+found"&&Directory.Exists(p))))
+        throw new Exception("Nonempty disposable volume.");
+    if(OperatingSystem.IsWindows())
+    {
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
+           Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")
+            throw new Exception("Hosted Windows disk probe required.");
+        var drive=new DriveInfo(Path.GetPathRoot(lab));
+        if(drive.VolumeLabel!="STEAMPATCHLAB"||drive.DriveFormat!="NTFS"||drive.TotalSize>128L*1024*1024||
+           drive.TotalSize<64L*1024*1024)throw new Exception("Disposable NTFS volume identity differs.");
+    }
+    else
+    {
+        var mounted=DriveInfo.GetDrives().Where(d=>Path.TrimEndingDirectorySeparator(d.Name)==Path.TrimEndingDirectorySeparator(lab)).ToArray();
+        if(mounted.Length!=1||mounted[0].DriveFormat!="ext4"||mounted[0].TotalSize>128L*1024*1024||
+           mounted[0].TotalSize<64L*1024*1024)throw new Exception("Disposable ext4 mount identity differs.");
+    }
     var vol=DiskBudget.Query(lab);
     if(vol.FreeBytes>128L*1024*1024 || vol.FreeBytes<16L*1024*1024)
         throw new Exception("Unexpected disposable filesystem free space.");
@@ -16,7 +34,21 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     var block=new LowSpacePatch.Block(0,size,SHA1.HashData(data));
     var receipt=new PatchReceipt(7,8,9,6);
     string payload=Path.Combine(lab,"payload.bin"), filler=Path.Combine(lab,"filler.bin");
-    using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){f.SetLength(size);f.Flush(true);}
+    using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){}
+    if(OperatingSystem.IsWindows())
+    {
+        using var sparse=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("fsutil")
+        {UseShellExecute=false,ArgumentList={"sparse","setflag",payload}});
+        sparse.WaitForExit();
+        if(sparse.ExitCode!=0||(File.GetAttributes(payload)&FileAttributes.SparseFile)==0)
+            throw new Exception("Unable to set disposable sparse flag.");
+    }
+    using(var f=File.Open(payload,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    {
+        f.SetLength(size);f.Flush(true);
+        if(DiskBudget.Allocated(f) is not long allocated||allocated>=size)
+            throw new Exception("Sparse growth probe must not already own all blocks.");
+    }
     // Preallocated payloads are independent of the sparse growth probe.
     string denseA=Path.Combine(lab,"dense-a.bin"),denseB=Path.Combine(lab,"dense-b.bin");
     byte[] priorA=new byte[size],priorB=new byte[size];
@@ -31,8 +63,9 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     using(var f=File.Open(filler,FileMode.CreateNew,FileAccess.Write,FileShare.None))
     {
         byte[] chunk=new byte[1024*1024];new Random(15016).NextBytes(chunk);
-        while(DiskBudget.Query(lab).FreeBytes>3L*1024*1024)
+        for(int i=0;DiskBudget.Query(lab).FreeBytes>3L*1024*1024;i++)
         {
+            if(i>=128)throw new Exception("Disposable filler limit reached.");
             f.Write(chunk);f.Flush(true);
         }
     }
@@ -56,7 +89,9 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     Console.WriteLine($"REAL_LOWSPACE_DENSE_OVERWRITE_PASS files=2 bytes={2L*size} freeBefore={beforeOverwrite} freeAfter={afterOverwrite}");
     bool denied=false;
     try{await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);}
-    catch(IOException ex) when(ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
+    catch(IOException ex) when(OperatingSystem.IsWindows()?
+        (ex.HResult&0xFFFF) is 39 or 112:
+        ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
     {denied=true;Console.WriteLine("KERNEL_ENOSPC_OBSERVED "+ex.Message);}
     if(!denied||writer.Active!=0||gate.CurrentCount!=1||PatchJournal.Read(lab,7,8,9)!=receipt)
         throw new Exception("Disk-full failure did not preserve recovery state.");

@@ -36,6 +36,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: bash tests/Invoke-DiskFullAcceptance.sh
+      - name: Disposable NTFS disk-full recovery
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/Invoke-WindowsDiskFullAcceptance.ps1
       - name: Installed metadata readback regression
         if: runner.os == 'Windows'
         shell: powershell
