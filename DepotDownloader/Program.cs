@@ -64,6 +64,11 @@ namespace DepotDownloader
                 finally { ContentDownloader.ShutdownSteam3(); }
             }
 #endif
+            if (args.Length == 2 && args[0] == "--fixture-batch")
+            {
+                try { return await FixtureBatch.Run(args[1]).ConfigureAwait(false); }
+                catch (Exception e) when (e is IOException or InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--verify-installed-metadata")
             {
                 try { return SteamInstalledReadback.Inspect(args); }
@@ -300,6 +305,12 @@ namespace DepotDownloader
                 ContentDownloader.Config.DeliveryFixtureLibrary = GetParameter<string>(args, "-fixture-library-delivery");
                 if (!ContentDownloader.Config.UpdateCurrentLab || string.IsNullOrWhiteSpace(ContentDownloader.Config.DeliveryFixtureLibrary))
                     return 1;
+            }
+            if (HasParameter(args, "-fixture-expected-target"))
+            {
+                if (ContentDownloader.Config.DeliveryFixtureLibrary == null) return 1;
+                try { ContentDownloader.Config.FixtureExpectedTarget = FixtureBatch.ReadTarget(GetParameter<string>(args, "-fixture-expected-target")); }
+                catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException or ArgumentException) { Console.Error.WriteLine("Invalid fixture target."); return 1; }
             }
             if ((ContentDownloader.Config.PlanOnly || ContentDownloader.Config.UpdateCurrentLab) && ContentDownloader.Config.RememberPassword)
             {

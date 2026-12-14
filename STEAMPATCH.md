@@ -255,5 +255,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - UpdateBatch provides a bounded sequential scheduler for immutable app/build/depot bindings, rejects duplicate or mismatched jobs, and stops on uncertain failure, recovery requirement or cancellation. The executor must own the actual Steam lifecycle and verify delivery; this scheduler does not itself implement or enable live mutation.
 - Previous exact re-entry commit 891789d CI 49350440610 SUCCESS. Actual live Steam update controls remain disabled, account reuse and client recognition still pending.
 
+## Real-CDN sequential fixture batch
+- FixtureBatch connects UpdateBatch to actual isolated current-update and external delivery worker processes. Every entry binds the exact expected app/build/depot map, checked against fresh public metadata before payload download. The executor independently audits each completed fixture before continuing. No live Steam installation is authorized.
+- Actual Windows CDN integration: app 228980 historical-to-current build 27272748 (5 files, 25,781,643 bytes), then app 1007 current-content metadata delivery build 25329704 (8 files, 67,863,136 bytes). Both verified in order, with no second payload tree. Stale first target rejected without modifying either payload or starting the second app; successful rerun verified both unchanged payload trees.
+- Prior scheduler commit 284f727 exact CI 49354824818 Windows/Linux SUCCESS. The new fixture harness is anonymous-only; live client recognition, real saved account and live UI update actions remain unaccepted.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

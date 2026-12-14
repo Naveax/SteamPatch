@@ -588,6 +588,7 @@ namespace DepotDownloader
             {
                 Config.CurrentHandoffApp = appId;
                 Config.CurrentHandoffBinding = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
+                Config.FixtureExpectedTarget?.RequireSame(Config.CurrentHandoffBinding);
                 if (Config.UpdateCurrentLab)
                     CurrentUpdateReceipt.RequireCompatible(Path.Combine(configPath, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
             }
