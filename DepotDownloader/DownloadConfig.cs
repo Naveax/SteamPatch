@@ -26,11 +26,18 @@ namespace DepotDownloader
         public bool PlanOnly { get; set; }
         public string CurrentHandoffDigest { get; set; }
         public bool UpdateCurrentLab { get; set; }
+        public string DeliveryFixtureLibrary { get; set; }
+        public bool DeliveryFixtureResume { get; set; }
+        public PublicBuildBinding FixtureExpectedTarget { get; set; }
         public uint CurrentHandoffApp { get; set; }
         public PublicBuildBinding CurrentHandoffBinding { get; set; }
         public IReadOnlyDictionary<uint, ulong> PlanInstalledDepots { get; set; }
         public string PlanSourceDirectory { get; set; }
         public ulong PlanInstalledBuild { get; set; }
+        public string PlanSourceAcf { get; set; }
+        public byte[] PlanOriginalAcf { get; set; }
+        public PublicBuildBinding PlanExpectedTarget { get; set; }
+        public PublicBuildBinding PlanResolvedTarget { get; set; }
         public uint SteamSource { get; set; }
 
         public int MaxDownloads { get; set; }

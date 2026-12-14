@@ -14,7 +14,7 @@ namespace DepotDownloader
     internal static class SteamLibrary
     {
         internal record InstalledGame(uint AppId, string Name, string Library, string Directory, ulong BuildId, Dictionary<uint, ulong> Depots,
-            ulong StateFlags, ulong TargetBuildId, ulong BytesToDownload, ulong BytesDownloaded, string Branch)
+            ulong StateFlags, ulong TargetBuildId, ulong BytesToDownload, ulong BytesDownloaded, string Branch, ulong BytesToStage = 0, ulong BytesStaged = 0, ulong StagingSize = 0)
         {
             // Local ACF observation only; it is not a fresh Steam server version query.
             public bool UpdateHint => (StateFlags & 2) != 0 || (TargetBuildId != 0 && TargetBuildId != BuildId) || BytesToDownload > BytesDownloaded;
@@ -23,6 +23,8 @@ namespace DepotDownloader
         static string Value(KeyValue node, string key) => node[key].Value ?? "";
         static ulong Number(KeyValue node, string key) => ulong.TryParse(Value(node, key), out var n) ? n : 0;
 
+        static ulong Counter(KeyValue node, string key)
+            => node[key].Value == null ? 0 : ulong.TryParse(node[key].Value, out var n) ? n : ulong.MaxValue;
         internal static List<InstalledGame> Discover(string root)
         {
             var result = new List<InstalledGame>();
@@ -59,8 +61,8 @@ namespace DepotDownloader
                     var branch = Value(state["UserConfig"], "BetaKey");
                     if (string.IsNullOrEmpty(branch)) branch = "public";
                     result.Add(new(id, Value(state, "name"), library, dir, Number(state, "buildid"), depots,
-                        Number(state, "StateFlags"), Number(state, "TargetBuildID"), Number(state, "BytesToDownload"),
-                        Number(state, "BytesDownloaded"), branch));
+                        Number(state, "StateFlags"), Number(state, "TargetBuildID"), Counter(state, "BytesToDownload"),
+                        Counter(state, "BytesDownloaded"), branch, Counter(state, "BytesToStage"), Counter(state, "BytesStaged"), Counter(state, "StagingSize")));
                 }
             }
             return result.OrderByDescending(x => x.UpdateHint).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AppId).ToList();
@@ -77,7 +79,7 @@ namespace DepotDownloader
         internal static DepotManifest ImportCached(uint app, uint depot, byte[] key, string destination)
         {
             var root = DefaultRoot();
-            var candidates = Discover(root).Where(g => g.AppId == app && g.Depots.ContainsKey(depot)).ToArray();
+            var candidates = Discover(root).Where(g => g.AppId == app && Directory.Exists(g.Directory) && g.Depots.ContainsKey(depot)).ToArray();
             if (candidates.Length != 1)
             {
                 Console.WriteLine("Steam source depot not unique or absent; verifying target positions instead.");
@@ -89,7 +91,11 @@ namespace DepotDownloader
             {
                 var path = Path.Combine(cache, $"{depot}_{gid}.manifest");
                 if (!File.Exists(path)) continue;
-                var manifest = DepotManifest.LoadFromFile(path);
+                LowSpacePatch.GuardMetadata(path);
+                using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                LowSpacePatch.RequireSingleLink(stream);
+                if (stream.Length <= 0 || stream.Length > 128L * 1024 * 1024) throw new InvalidDataException("Steam cache manifest size invalid.");
+                var manifest = DepotManifest.Deserialize(stream);
                 if (manifest.DepotID != depot || manifest.ManifestGID != gid) throw new InvalidDataException("Steam cache identity mismatch.");
                 if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(key))
                     throw new InvalidDataException("Steam cache filename decryption failed.");

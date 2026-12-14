@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -12,7 +13,7 @@ namespace DepotDownloader
 {
     internal static class PatchPlanning
     {
-        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long AllocationGrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks);
+        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long AllocationGrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks, long DonorCandidateBytes, bool DonorIndexTruncated);
 
         internal static void ValidateManifest(DepotManifest manifest, uint depot, ulong gid)
         {
@@ -53,10 +54,19 @@ namespace DepotDownloader
                         throw new InvalidDataException("File is an ancestor of another manifest path.");
         }
 
-        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token, long allocationUnit)
+        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token, long allocationUnit, CrossFileIndex donors = null, Action<long, long> report = null)
         {
-            long target = 0, existing = 0, growth = 0, allocation = 0, same = 0, compressed = 0;
+            long target = 0, existing = 0, growth = 0, allocation = 0, same = 0, compressed = 0, donorBytes = 0;
             int count = 0, chunks = 0;
+            long scanned = 0, totalScan = 0;
+            var watch = Stopwatch.StartNew();
+            if (report != null && scan)
+            {
+                var snapshot = files.ToArray();
+                files = snapshot;
+                totalScan = snapshot.Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory)).Aggregate(0L, (sum, f) => checked(sum + (long)f.TotalSize));
+                report(0, totalScan);
+            }
             foreach (var f in files)
             {
                 token.ThrowIfCancellationRequested();
@@ -71,21 +81,41 @@ namespace DepotDownloader
                 growth = checked(growth + LowSpacePatch.RequiredGrowth(length, size,
                     info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0));
                 count++;
-                using var stream = info.Exists ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
-                if (stream != null) LowSpacePatch.RequireSingleLink(stream);
+                using var stream = info.Exists ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024,
+                    scan ? FileOptions.SequentialScan : FileOptions.None) : null;
+                if (stream != null)
+                {
+                    LowSpacePatch.RequireSingleLink(stream);
+                    if (stream.Length != length) throw new IOException("File length changed before planning.");
+                }
                 allocation = checked(allocation + DiskBudget.Growth(length, size, stream == null ? 0 : DiskBudget.Allocated(stream),
                     info.Exists && (info.Attributes & (FileAttributes.SparseFile | FileAttributes.Compressed)) != 0, allocationUnit));
                 if (!scan) continue;
-                foreach (var c in f.Chunks)
+                foreach (var c in f.Chunks.OrderBy(c => c.Offset))
                 {
                     token.ThrowIfCancellationRequested();
                     chunks++;
                     var b = new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID);
-                    if (stream != null && LowSpacePatch.Matches(stream, b, b.Offset)) same = checked(same + b.Length);
-                    else compressed = checked(compressed + c.CompressedLength);
+                    if (stream != null && LowSpacePatch.MatchesAtLength(stream, b, b.Offset, length)) same = checked(same + b.Length);
+                    else
+                    {
+                        compressed = checked(compressed + c.CompressedLength);
+                        if (donors?.HasMatching(b, token) == true) donorBytes = checked(donorBytes + b.Length);
+                    }
+                    scanned = checked(scanned + b.Length);
+                    if (report != null && watch.ElapsedMilliseconds >= 1000)
+                    {
+                        report(scanned, totalScan); watch.Restart();
+                    }
                 }
+                if (stream != null && stream.Length != length) throw new IOException("File length changed during planning.");
             }
-            return new(target, existing, growth, allocation, same, target - same, compressed, count, chunks);
+            if (report != null && scan)
+            {
+                if (scanned != totalScan) throw new InvalidDataException("Scan coverage mismatch.");
+                report(scanned, totalScan);
+            }
+            return new(target, existing, growth, allocation, same, target - same, compressed, count, chunks, donorBytes, donors?.Truncated ?? false);
         }
     }
 }

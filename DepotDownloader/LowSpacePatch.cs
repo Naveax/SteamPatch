@@ -36,10 +36,32 @@ namespace DepotDownloader
         {
             [FieldOffset(0)] public uint Mask;
             [FieldOffset(16)] public uint Links;
+            [FieldOffset(32)] public ulong Inode;
+            [FieldOffset(136)] public uint DeviceMajor;
+            [FieldOffset(140)] public uint DeviceMinor;
         }
 
         [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
         static extern int StatxLinux(int fd, string path, int flags, uint mask, out Statx data);
+
+        internal static string HandleIdentity(FileStream file)
+        {
+            RequireSingleLink(file);
+            if (OperatingSystem.IsWindows())
+            {
+                if (!GetFileInformationByHandle(file.SafeFileHandle, out var info)) throw new IOException("File identity unavailable.");
+                return FormattableString.Invariant($"win:{info.Volume:X8}:{info.IndexHigh:X8}{info.IndexLow:X8}:{info.CreationHigh:X8}{info.CreationLow:X8}");
+            }
+            if (OperatingSystem.IsLinux())
+            {
+                const int emptyPath = 0x1000;
+                const uint inodeMask = 0x100;
+                if (StatxLinux(file.SafeFileHandle.DangerousGetHandle().ToInt32(), "", emptyPath, inodeMask, out var info) != 0 ||
+                   (info.Mask & inodeMask) == 0) throw new IOException("File identity unavailable.");
+                return FormattableString.Invariant($"linux:{info.DeviceMajor:X8}:{info.DeviceMinor:X8}:{info.Inode:X16}");
+            }
+            throw new PlatformNotSupportedException("File identity unavailable.");
+        }
 
         internal static void RequireSingleLink(FileStream file)
         {
@@ -108,13 +130,19 @@ namespace DepotDownloader
             GuardMetadata(full);
         }
         internal static bool Matches(FileStream f, Block b, long offset)
+            => MatchesAtLength(f, b, offset, f.Length);
+
+        // A sequential read-only scan captures the length once and rechecks it
+        // at the end. Short reads still fail rather than becoming a match.
+        internal static bool MatchesAtLength(FileStream f, Block b, long offset, long length)
         {
-            if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes || offset < 0 || offset > f.Length || b.Length > f.Length - offset) return false;
+            if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
+                length < 0 || offset < 0 || offset > length || b.Length > length - offset) return false;
             var buffer = ArrayPool<byte>.Shared.Rent(b.Length);
             try
             {
                 var data = buffer.AsSpan(0, b.Length);
-                f.Position = offset;
+                if (f.Position != offset) f.Position = offset;
                 f.ReadExactly(data);
                 Span<byte> hash = stackalloc byte[20];
                 SHA1.HashData(data, hash);
@@ -144,15 +172,21 @@ namespace DepotDownloader
         {
             RequireSingleLink(f);
             ValidateBlocks(targetLength, targets);
-            var source = new Dictionary<string, List<Block>>();
-            foreach (var b in old)
+            // Unchanged files need no donor index, length mutation or durable flush.
+            Dictionary<(string Hash, int Length), List<Block>> source = null;
+            void BuildSource()
             {
-                token.ThrowIfCancellationRequested();
-                if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
-                    b.Offset < 0 || b.Offset > long.MaxValue - b.Length) continue;
-                var k = Convert.ToHexString(b.Hash);
-                if (!source.TryGetValue(k, out var entries)) source[k] = entries = new();
-                entries.Add(b);
+                if (source != null) return;
+                source = new();
+                foreach (var b in old)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
+                        b.Offset < 0 || b.Offset > long.MaxValue - b.Length) continue;
+                    var k = (Convert.ToHexString(b.Hash), b.Length);
+                    if (!source.TryGetValue(k, out var entries)) source[k] = entries = new();
+                    entries.Add(b);
+                }
             }
             var moves = new Dictionary<int, Move>();
             var missing = new HashSet<int>();
@@ -165,12 +199,23 @@ namespace DepotDownloader
                 {
                     moves[i] = new Move(i, -1); continue;
                 }
-                if (source.TryGetValue(Convert.ToHexString(b.Hash), out var candidates))
+                BuildSource();
+                if (source.TryGetValue((Convert.ToHexString(b.Hash), b.Length), out var candidates))
                 {
                     var match = candidates.FirstOrDefault(c => c.Length == b.Length && Matches(f, b, c.Offset));
                     if (match != null) { moves[i] = new Move(i, match.Offset); continue; }
                 }
                 missing.Add(i);
+            }
+
+            if (moves.Count == 0)
+            {
+                if (f.Length != targetLength)
+                {
+                    f.SetLength(targetLength);
+                    f.Flush(true);
+                }
+                return missing.OrderBy(i => i).ToList();
             }
 
             // A reader must execute before any move overwriting its source.
@@ -290,7 +335,7 @@ namespace DepotDownloader
                 }
                 Release(i);
             }
-            f.SetLength(targetLength);
+            if (f.Length != targetLength) f.SetLength(targetLength);
             f.Flush(true);
             return missing.OrderBy(i => i).ToList();
         }

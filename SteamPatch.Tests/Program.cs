@@ -3,11 +3,29 @@ using DepotDownloader;
 
 if (args.Length == 2 && args[0] == "--disk-full-probe")
 {
-    if(!OperatingSystem.IsLinux())throw new Exception("Linux disposable volume required.");
+    if(!OperatingSystem.IsLinux()&&!OperatingSystem.IsWindows())throw new Exception("Disposable Linux or Windows volume required.");
     string lab=Path.GetFullPath(args[1]);
     LowSpacePatch.GuardMetadata(lab);
     if(!File.Exists(Path.Combine(lab,".steampatch-diskfull-fixture")))throw new Exception("Missing disposable volume marker.");
-    // The CI wrapper creates an independent 128 MiB ext4 image, not the host volume.
+    // Independent bounded test volume, never a nearly full host volume.
+    if(Directory.EnumerateFileSystemEntries(lab).Any(p=>Path.GetFileName(p)!=".steampatch-diskfull-fixture"&&
+        !(OperatingSystem.IsLinux()&&Path.GetFileName(p)=="lost+found"&&Directory.Exists(p))))
+        throw new Exception("Nonempty disposable volume.");
+    if(OperatingSystem.IsWindows())
+    {
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
+           Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")
+            throw new Exception("Hosted Windows disk probe required.");
+        var drive=new DriveInfo(Path.GetPathRoot(lab));
+        if(drive.VolumeLabel!="STEAMPATCHLAB"||drive.DriveFormat!="NTFS"||drive.TotalSize>128L*1024*1024||
+           drive.TotalSize<64L*1024*1024)throw new Exception("Disposable NTFS volume identity differs.");
+    }
+    else
+    {
+        var mounted=DriveInfo.GetDrives().Where(d=>Path.TrimEndingDirectorySeparator(d.Name)==Path.TrimEndingDirectorySeparator(lab)).ToArray();
+        if(mounted.Length!=1||mounted[0].DriveFormat!="ext4"||mounted[0].TotalSize>128L*1024*1024||
+           mounted[0].TotalSize<64L*1024*1024)throw new Exception("Disposable ext4 mount identity differs.");
+    }
     var vol=DiskBudget.Query(lab);
     if(vol.FreeBytes>128L*1024*1024 || vol.FreeBytes<16L*1024*1024)
         throw new Exception("Unexpected disposable filesystem free space.");
@@ -16,22 +34,64 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     var block=new LowSpacePatch.Block(0,size,SHA1.HashData(data));
     var receipt=new PatchReceipt(7,8,9,6);
     string payload=Path.Combine(lab,"payload.bin"), filler=Path.Combine(lab,"filler.bin");
-    using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){f.SetLength(size);f.Flush(true);}
+    using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){}
+    if(OperatingSystem.IsWindows())
+    {
+        using var sparse=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("fsutil")
+        {UseShellExecute=false,ArgumentList={"sparse","setflag",payload}});
+        sparse.WaitForExit();
+        if(sparse.ExitCode!=0||(File.GetAttributes(payload)&FileAttributes.SparseFile)==0)
+            throw new Exception("Unable to set disposable sparse flag.");
+    }
+    using(var f=File.Open(payload,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    {
+        f.SetLength(size);f.Flush(true);
+        if(DiskBudget.Allocated(f) is not long allocated||allocated>=size)
+            throw new Exception("Sparse growth probe must not already own all blocks.");
+    }
+    // Preallocated payloads are independent of the sparse growth probe.
+    string denseA=Path.Combine(lab,"dense-a.bin"),denseB=Path.Combine(lab,"dense-b.bin");
+    byte[] priorA=new byte[size],priorB=new byte[size];
+    new Random(15017).NextBytes(priorA);new Random(15018).NextBytes(priorB);
+    foreach(var item in new[]{(denseA,priorA),(denseB,priorB)})
+    {
+        using var f=File.Open(item.Item1,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+        f.Write(item.Item2);f.Flush(true);
+        if(DiskBudget.Allocated(f) is not long allocated||allocated<size)throw new Exception("Dense file not allocated.");
+    }
     PatchJournal.Begin(lab,receipt);
     using(var f=File.Open(filler,FileMode.CreateNew,FileAccess.Write,FileShare.None))
     {
         byte[] chunk=new byte[1024*1024];new Random(15016).NextBytes(chunk);
-        while(DiskBudget.Query(lab).FreeBytes>3L*1024*1024)
+        for(int i=0;DiskBudget.Query(lab).FreeBytes>3L*1024*1024;i++)
         {
+            if(i>=128)throw new Exception("Disposable filler limit reached.");
             f.Write(chunk);f.Flush(true);
         }
     }
     long remaining=DiskBudget.Query(lab).FreeBytes;
     if(remaining>=size||remaining<0)throw new Exception("Volume was not constrained.");
     var writer=new ScopedChunkWriter();using var gate=new SemaphoreSlim(1);
+    long beforeOverwrite=DiskBudget.Query(lab).FreeBytes;
+    // Each overwrite is larger than the remaining physical filesystem space.
+    await writer.WriteAsync(lab,"dense-a.bin",size,0,priorB,gate,default);
+    await writer.WriteAsync(lab,"dense-b.bin",size,0,priorA,gate,default);
+    foreach(var item in new[]{(denseA,priorB),(denseB,priorA)})
+    {
+        using var f=File.Open(item.Item1,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(f.Length!=size||!SHA256.HashData(f).AsSpan().SequenceEqual(SHA256.HashData(item.Item2)))
+            throw new Exception("Dense in-place overwrite differs.");
+    }
+    long afterOverwrite=DiskBudget.Query(lab).FreeBytes;
+    if(beforeOverwrite>=size||afterOverwrite>=size||writer.Active!=0||gate.CurrentCount!=1||
+        PatchJournal.Read(lab,7,8,9)!=receipt)
+        throw new Exception("Constrained overwrite evidence differs.");
+    Console.WriteLine($"REAL_LOWSPACE_DENSE_OVERWRITE_PASS files=2 bytes={2L*size} freeBefore={beforeOverwrite} freeAfter={afterOverwrite}");
     bool denied=false;
     try{await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);}
-    catch(IOException ex) when(ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
+    catch(IOException ex) when(OperatingSystem.IsWindows()?
+        (ex.HResult&0xFFFF) is 39 or 112:
+        ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
     {denied=true;Console.WriteLine("KERNEL_ENOSPC_OBSERVED "+ex.Message);}
     if(!denied||writer.Active!=0||gate.CurrentCount!=1||PatchJournal.Read(lab,7,8,9)!=receipt)
         throw new Exception("Disk-full failure did not preserve recovery state.");
@@ -39,6 +99,12 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);
     using(var f=File.Open(payload,FileMode.Open,FileAccess.Read,FileShare.Read))
         if(!LowSpacePatch.Matches(f,block,0))throw new Exception("Disk-full recovery verification failed.");
+    foreach(var item in new[]{(denseA,priorB),(denseB,priorA)})
+    {
+        using var f=File.Open(item.Item1,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(!SHA256.HashData(f).AsSpan().SequenceEqual(SHA256.HashData(item.Item2)))
+            throw new Exception("Recovered sparse write changed adjacent payload.");
+    }
     PatchJournal.Complete(lab,7,8,9);
     if(writer.Active!=0 || PatchJournal.Read(lab,7,8,9)!=null)throw new Exception("Disk-full completion failed.");
     Console.WriteLine($"REAL_ENOSPC_RECOVERY_PASS remainingBefore={remaining} bytes={size}");
@@ -1094,6 +1160,138 @@ try
         Console.WriteLine("LIVE_USE_PROBE_PLATFORM_DENIAL_PASS");
     }
 
+    var scanBinding = new PublicBuildBinding(1007, 42, new Dictionary<uint,ulong>{{1004,123}});
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="current","scan current exact binding");passed++;
+    Check(DesktopUpdateStatus.Classify(41,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="available","scan build changed");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,122}},scanBinding,false)=="available","scan manifest changed");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1004,123}},scanBinding,true)=="local-pending","scan pending Steam state");passed++;
+    Check(DesktopUpdateStatus.Classify(42,new Dictionary<uint,ulong>{{1005,123}},scanBinding,false)=="unknown","scan depot identity differs");passed++;
+    Check(DesktopUpdateStatus.Classify(0,new Dictionary<uint,ulong>{{1004,123}},scanBinding,false)=="unknown","scan unknown build");passed++;
+    Console.WriteLine("DESKTOP_UPDATE_CLASSIFICATION_PASS 6 cases");
+    var batchJobs = Enumerable.Range(1,3).Select(i => new UpdateBatch.Job((uint)i,new PublicBuildBinding((uint)i,42,new Dictionary<uint,ulong>{{1004,123}}))).ToArray();
+    var order=new List<uint>();
+    var batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);return Task.FromResult(job.AppId==2?UpdateBatch.Outcome.Skipped:UpdateBatch.Outcome.Verified);},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1,2,3})&&batch.Length==3&&batch[1].Status==UpdateBatch.Outcome.Skipped,"batch sequential verified and safe skip");passed++;
+    order.Clear();
+    batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);return Task.FromResult(job.AppId==2?UpdateBatch.Outcome.RecoveryRequired:UpdateBatch.Outcome.Verified);},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1,2})&&batch.Length==2&&batch[^1].Status==UpdateBatch.Outcome.RecoveryRequired,"batch recovery stops next app");passed++;
+    order.Clear();
+    batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>{order.Add(job.AppId);throw new IOException("fixture failure");},CancellationToken.None);
+    Check(order.SequenceEqual(new uint[]{1})&&batch.Single().Status==UpdateBatch.Outcome.RecoveryRequired,"batch uncertain exception stops");passed++;
+    using(var stopBatch=new CancellationTokenSource()){
+        stopBatch.Cancel();
+        batch=await UpdateBatch.RunAsync(batchJobs,(job,ct)=>throw new InvalidOperationException("must not execute"),stopBatch.Token);
+        Check(batch.Single().Status==UpdateBatch.Outcome.Cancelled,"batch cancellation before execution");passed++;
+    }
+    bool batchDenied=false;
+    try{await UpdateBatch.RunAsync(new[]{batchJobs[0],batchJobs[0]},(job,ct)=>throw new InvalidOperationException("must not execute"),CancellationToken.None);}
+    catch(InvalidDataException){batchDenied=true;}
+    Check(batchDenied,"batch duplicate app rejected before execution");passed++;
+    batchDenied=false;
+    try{await UpdateBatch.RunAsync(new[]{batchJobs[0] with{AppId=99}},(job,ct)=>throw new InvalidOperationException("must not execute"),CancellationToken.None);}
+    catch(InvalidDataException){batchDenied=true;}
+    Check(batchDenied,"batch wrong target rejected before execution");passed++;
+    Console.WriteLine("UPDATE_BATCH_SCHEDULER_PASS 6 cases");
+    var clientTarget=new PublicBuildBinding(1007,42,new Dictionary<uint,ulong>{{1004,123},{1005,456}});
+    string logLine(string e,uint app=1007)=>"[2026-12-14 20:00:00] AppID "+app+" "+e+"\n";
+    string finish=logLine("finished update, 2 mounted depots (BuildID 42) : 1004 (123),1005 (456),");
+    string installed=logLine("state changed : Fully Installed,");
+    string success=logLine("scheduler finished : removed from schedule (result No Error, state 0xc)");
+    string evidence=finish+installed+success;
+    var completed=SteamClientEvidence.Observation.Completed;
+    var pending=SteamClientEvidence.Observation.Pending;
+    var clientUnknown=SteamClientEvidence.Observation.Unknown;
+    SteamClientEvidence.Observation ParseEvidence(string text)=>SteamClientEvidence.Parse(text.Split('\n'),clientTarget);
+    Check(ParseEvidence(evidence)==completed,"client exact target completion");passed++;
+    Check(ParseEvidence(installed+success)==pending,"client state alone insufficient");passed++;
+    Check(ParseEvidence(finish+success)==pending,"client no installed event insufficient");passed++;
+    Check(ParseEvidence(evidence.Replace("BuildID 42","BuildID 41"))==clientUnknown,"client wrong build");passed++;
+    Check(ParseEvidence(evidence.Replace("1005 (456)","1005 (457)"))==clientUnknown,"client wrong manifest");passed++;
+    Check(ParseEvidence(evidence.Replace("1005 (456)","1004 (123)"))==clientUnknown,"client duplicate depot");passed++;
+    Check(ParseEvidence(evidence.Replace("AppID 1007","AppID 1008"))==pending,"client unrelated app");passed++;
+    Check(ParseEvidence(evidence+logLine("update canceled : Disabled (Suspended)"))==SteamClientEvidence.Observation.Failed,"client cancellation invalidates");passed++;
+    Check(ParseEvidence(evidence+logLine("update started : download 0/1"))==pending,"client new transaction invalidates");passed++;
+    Check(ParseEvidence(evidence.Replace("result No Error","result Disk Write Failure"))==SteamClientEvidence.Observation.Failed,"client error denial");passed++;
+    string logPath=Path.Combine(root,"client-evidence.log");
+    File.WriteAllText(logPath,evidence);
+    var cursor=SteamClientEvidence.Capture(logPath);
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==pending,"client historical event excluded");passed++;
+    File.AppendAllText(logPath,finish+installed+success.TrimEnd('\n'));
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==pending,"client partial final record excluded");passed++;
+    File.AppendAllText(logPath,"\n");
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==completed,"client fresh append accepted");passed++;
+    File.WriteAllText(logPath,new string('x',(int)cursor.Offset)+"\n"+evidence);
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client overwritten log rejected");passed++;
+    File.WriteAllText(logPath,"");
+    Check(SteamClientEvidence.Observe(logPath,cursor,clientTarget)==clientUnknown,"client truncated log rejected");passed++;
+    File.WriteAllText(logPath,evidence);
+    var rotationCursor=SteamClientEvidence.Capture(logPath);
+    var rotated=logPath+".rotated";
+    File.Move(logPath,rotated);
+    File.WriteAllText(logPath,evidence+evidence);
+    Check(SteamClientEvidence.Observe(logPath,rotationCursor,clientTarget)==clientUnknown,"client rotated identical prefix rejected");passed++;
+    Console.WriteLine("STEAM_CLIENT_EVIDENCE_PASS 16 cases");
+    string donorRoot=Path.Combine(root,"bounded-donors");
+    Directory.CreateDirectory(donorRoot);
+    byte[] donorData=Enumerable.Range(0,4096).Select(i=>(byte)(i%251)).ToArray();
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),donorData);
+    var donorBlock=new LowSpacePatch.Block(0,donorData.Length,SHA1.HashData(donorData));
+    var donor=new CrossFileIndex.Source("old.bin",donorBlock);
+    var donorIndex=new CrossFileIndex(donorRoot,new[]{donor},1);
+    Check(donorIndex.SourceCount==1&&!donorIndex.Truncated&&donorIndex.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor exact match");passed++;
+    var capped=new CrossFileIndex(donorRoot,Enumerable.Repeat(donor,10000),8);
+    Check(capped.Truncated&&capped.SourceCount==8&&capped.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor index cap preserves accepted candidates");passed++;
+    var malformedDonor=new CrossFileIndex(donorRoot,new[]{donor with{Block=donorBlock with{Length=2048}},donor},2);
+    Check(malformedDonor.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor identity includes length");passed++;
+    var digestBefore=SHA256.HashData(File.ReadAllBytes(Path.Combine(donorRoot,"old.bin")));
+    Check(donorIndex.TryRead(donorBlock with{Hash=new byte[20]})==null&&digestBefore.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(Path.Combine(donorRoot,"old.bin")))),"bounded donor invalid hash read-only denial");passed++;
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),new byte[donorData.Length]);
+    Check(donorIndex.TryRead(donorBlock)==null,"bounded donor rehash rejects changed bytes");passed++;
+    var absent=new CrossFileIndex(donorRoot,new[]{donor with{Name="missing.bin"}},1);
+    Check(absent.SourceCount==0&&absent.TryRead(donorBlock)==null,"missing donor fallback");passed++;
+    Check(!donorIndex.HasMatching(donorBlock),"planner rejects changed donor");passed++;
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),donorData);
+    Check(donorIndex.HasMatching(donorBlock)&&!donorIndex.HasMatching(donorBlock with{Hash=new byte[20]}),"planner verifies donor without returned payload");passed++;
+    var keyCap=new CrossFileIndex(donorRoot,Enumerable.Repeat(donor,33),33);
+    Check(keyCap.SourceCount==32&&keyCap.Truncated&&keyCap.HasMatching(donorBlock),"per-key truncation is reported");passed++;
+    using(var stop=new CancellationTokenSource())
+    {
+        stop.Cancel();
+        bool cancelled=false;
+        try{_=new CrossFileIndex(donorRoot,new[]{donor},token:stop.Token);}catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled,"donor construction cancellation");passed++;
+        cancelled=false;
+        try{donorIndex.HasMatching(donorBlock,stop.Token);}catch(OperationCanceledException){cancelled=true;}
+        Check(cancelled,"donor matching cancellation");passed++;
+    }
+    Console.WriteLine("BOUNDED_DONOR_INDEX_PASS 11 cases");
+    string unchangedPath=Path.Combine(root,"unchanged-no-write.bin");
+    byte[] unchangedData=new byte[4096];new Random(72019).NextBytes(unchangedData);
+    File.WriteAllBytes(unchangedPath,unchangedData);
+    var unchangedBlock=new LowSpacePatch.Block(0,unchangedData.Length,SHA1.HashData(unchangedData));
+    using(var noWrite=File.Open(unchangedPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+    {
+        Check(LowSpacePatch.Prepare(noWrite,unchangedData.Length,new[]{unchangedBlock},new[]{unchangedBlock},default).Count==0,
+            "unchanged file requires no writable handle");passed++;
+        var absentBlock=unchangedBlock with{Hash=new byte[20]};
+        Check(LowSpacePatch.Prepare(noWrite,unchangedData.Length,new[]{absentBlock},new[]{unchangedBlock},default).SequenceEqual(new[]{0}),
+            "same-length missing chunk leaves file untouched during prepare");passed++;
+    }
+    Check(File.ReadAllBytes(unchangedPath).AsSpan().SequenceEqual(unchangedData),"no-op prepare preserves payload");passed++;
+    using(var sequential=File.Open(unchangedPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+    {
+        var first=new LowSpacePatch.Block(0,2048,SHA1.HashData(unchangedData.AsSpan(0,2048)));
+        var second=new LowSpacePatch.Block(2048,2048,SHA1.HashData(unchangedData.AsSpan(2048,2048)));
+        Check(LowSpacePatch.MatchesAtLength(sequential,first,0,4096)&&
+            LowSpacePatch.MatchesAtLength(sequential,second,2048,4096)&&sequential.Position==4096,
+            "sequential plan matches adjacent chunks");passed++;
+        Check(!LowSpacePatch.MatchesAtLength(sequential,second,2049,4096)&&
+            !LowSpacePatch.MatchesAtLength(sequential,second,0,1024),"known length bounds");passed++;
+        Check(!LowSpacePatch.MatchesAtLength(sequential,second with{Hash=new byte[20]},2048,4096),
+            "sequential plan still verifies hashes");passed++;
+    }
+    Console.WriteLine("SEQUENTIAL_PLAN_MATCH_PASS 3 cases");
+    Console.WriteLine("NOOP_PREPARE_PASS 3 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

@@ -35,6 +35,17 @@ namespace DepotDownloader
         internal uint[] DepotIds() => depots.Keys.Order().ToArray();
         internal ulong ManifestFor(uint id) => depots[id];
     }
+    internal static class DesktopUpdateStatus
+    {
+        internal static string Classify(ulong installedBuild, IReadOnlyDictionary<uint, ulong> installed, PublicBuildBinding target, bool localPending)
+        {
+            if (installedBuild == 0 || installed == null || target == null || installed.Count == 0 ||
+                installed.Count != target.DepotIds().Length || target.DepotIds().Any(id => !installed.ContainsKey(id)))
+                return "unknown";
+            if (installedBuild != target.Build || installed.Any(d => target.ManifestFor(d.Key) != d.Value)) return "available";
+            return localPending ? "local-pending" : "current";
+        }
+    }
     internal static class ManifestComparison
     {
         internal record Result(string ManifestId, string InstalledManifestId, string ResolvedBranch, string BranchBuild, bool ExplicitManifest, string Status);

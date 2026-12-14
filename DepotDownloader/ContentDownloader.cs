@@ -588,8 +588,14 @@ namespace DepotDownloader
             {
                 Config.CurrentHandoffApp = appId;
                 Config.CurrentHandoffBinding = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
+                Config.FixtureExpectedTarget?.RequireSame(Config.CurrentHandoffBinding);
                 if (Config.UpdateCurrentLab)
                     CurrentUpdateReceipt.RequireCompatible(Path.Combine(configPath, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
+            }
+            if (Config.PlanSourceDirectory != null)
+            {
+                Config.PlanResolvedTarget = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
+                Config.PlanExpectedTarget?.RequireSame(Config.PlanResolvedTarget);
             }
             var infos = new List<DepotDownloadInfo>();
 
@@ -609,6 +615,16 @@ namespace DepotDownloader
             try
             {
                 if (Config.LowSpace && infos.Count == 0) throw new ContentDownloaderException("No accessible depots to plan or update.");
+                if (Config.DeliveryFixtureResume)
+                {
+                    var binding = Config.CurrentHandoffBinding;
+                    if (infos.Count != depotManifestIds.Count || infos.Any(d => d.AppId != appId || !string.Equals(d.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Incomplete resume depot access.");
+                    binding.RequireManifests(infos.ToDictionary(d => d.DepotId, d => d.ManifestId));
+                    LibraryDelivery.ResumeFixture(Config.DeliveryFixtureLibrary, Config.InstallDirectory, appId, Config.CurrentHandoffDigest, binding,
+                        () => binding.RequireSame(RefreshCurrentPublicBuild(appId, binding.DepotIds()).GetAwaiter().GetResult()));
+                    return;
+                }
                 await DownloadSteam3Async(infos).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -618,6 +634,45 @@ namespace DepotDownloader
             }
         }
 
+#if STEAMPATCH_DESKTOP
+        internal static async Task ScanDesktopUpdates()
+        {
+            // The logon callback may precede the license list. Never label that transient state as no entitlement.
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (steam3.Licenses == null && DateTime.UtcNow < deadline) await Task.Delay(100).ConfigureAwait(false);
+            if (steam3.Licenses == null) throw new ContentDownloaderException("Steam account license list unavailable.");
+            var games = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => Directory.Exists(g.Directory)).GroupBy(g => g.AppId).ToArray();
+            Console.WriteLine("STEAMPATCH_UI_SCAN_BEGIN " + games.Length);
+            foreach (var group in games)
+            {
+                var game = group.First();
+                string status = "unknown";
+                ulong build = 0;
+                Dictionary<uint, ulong> targetDepots = null;
+                try
+                {
+                    if (group.Count() == 1 && game.Depots.Count > 0 && game.Branch == DEFAULT_BRANCH)
+                    {
+                        var target = await RefreshCurrentPublicBuild(game.AppId, game.Depots.Keys);
+                        if (await AccountHasAccess(game.AppId, game.AppId))
+                        {
+                            build = target.Build;
+                            targetDepots = target.DepotIds().ToDictionary(id => id, id => target.ManifestFor(id));
+                            status = DesktopUpdateStatus.Classify(game.BuildId, game.Depots, target, game.UpdateHint);
+                            if (status == "current")
+                            {
+                                try { SteamInstalledReadback.Verify(SteamLibrary.DefaultRoot(), target); }
+                                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { status = "unknown"; }
+                            }
+                        }
+                    }
+                }
+                catch (Exception e) when (e is ContentDownloaderException or InvalidDataException or OperationCanceledException or IOException) { }
+                Console.WriteLine("STEAMPATCH_UI_UPDATE " + System.Text.Json.JsonSerializer.Serialize(new { game.AppId, InstalledBuild = game.BuildId, TargetBuild = build, TargetDepots = targetDepots, Status = status, game.UpdateHint }));
+            }
+            Console.WriteLine("STEAMPATCH_UI_SCAN_COMPLETE " + games.Length);
+        }
+#endif
         static async Task<PublicBuildBinding> RefreshCurrentPublicBuild(uint appId, IEnumerable<uint> selected)
         {
             // Remove any stale response first. A failed/aborted request cannot reuse it.
@@ -787,15 +842,13 @@ namespace DepotDownloader
                 {
                     var manifests = depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest);
                     var app = depotsToDownload[0].depotDownloadInfo.AppId;
-                    if (Config.PlanInstalledDepots.Count != manifests.Count ||
-                        manifests.Any(m => !Config.PlanInstalledDepots.TryGetValue(m.Key, out var gid) || gid != m.Value.ManifestGID) ||
-                        depotsToDownload.Any(d => d.depotDownloadInfo.AppId != app || !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                    if (depotsToDownload.Any(d => d.depotDownloadInfo.AppId != app || !string.Equals(d.depotDownloadInfo.Branch, DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidDataException("Overlay update requires independently established target ownership.");
                     var installed = SteamLibrary.Discover(SteamLibrary.DefaultRoot()).Where(g => g.AppId == app && Directory.Exists(g.Directory)).ToArray();
                     if (installed.Length != 1 || !string.Equals(installed[0].Directory, Config.PlanSourceDirectory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                         throw new InvalidDataException("Original Steam installation differs from plan.");
                     var original = HandoffCommit.ReadProtected(Path.Combine(installed[0].Library, "steamapps", $"appmanifest_{app}.acf"));
-                    overlay = LabOverlay.Resolve(root, app, Config.PlanInstalledBuild, original, manifests, true);
+                    overlay = LabOverlay.Resolve(root, app, Config.PlanResolvedTarget.Build, original, manifests, true);
                 }
                 if (overlay?.Overlay == true)
                 {
@@ -834,8 +887,52 @@ namespace DepotDownloader
                         return;
                     }
                 }
+                if (Config.PlanSourceDirectory != null)
+                {
+                    var target = Config.PlanResolvedTarget;
+                    if (depotsToDownload.Any(d => d.depotDownloadInfo.AppId != target.App || d.depotDownloadInfo.Branch != DEFAULT_BRANCH))
+                        throw new InvalidDataException("Installed plan requires direct public depots.");
+                    target.RequireManifests(depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest.ManifestGID));
+                    InstalledPlanBinding.Recheck(Config.PlanSourceAcf, Config.PlanOriginalAcf);
+                }
                 var volume = DiskBudget.Query(scanRoot);
-                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit);
+                CrossFileIndex donors = null;
+                if (Config.PlanOnly && Config.PlanSourceDirectory != null)
+                {
+                    var donorSources = depotsToDownload.Where(d => d.previousManifest != null)
+                        .SelectMany(d => d.previousManifest.Files)
+                        .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
+                        .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
+                            new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
+                    donors = new CrossFileIndex(scanRoot, donorSources, token: cts.Token);
+                }
+                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors,
+                    Config.PlanSourceDirectory == null ? null : (done, total) => Console.WriteLine("STEAMPATCH_PLAN_PROGRESS " +
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            AppId = Config.PlanResolvedTarget.App,
+                            TargetBuild = Config.PlanResolvedTarget.Build,
+                            ScannedBytes = done,
+                            TotalBytes = total
+                        })));
+                ObsoletePlan.Result obsolete = null;
+                int oldManifestCoverage = 0;
+                if (Config.PlanOnly && Config.PlanSourceDirectory != null)
+                {
+                    var prior = new List<DepotManifest>();
+                    foreach (var d in depotsToDownload)
+                    {
+                        if (!Config.PlanInstalledDepots.TryGetValue(d.depotDownloadInfo.DepotId, out var gid)) continue;
+                        var manifest = d.manifest.ManifestGID == gid ? d.manifest : d.previousManifest;
+                        if (manifest == null || manifest.ManifestGID != gid || manifest.DepotID != d.depotDownloadInfo.DepotId || manifest.FilenamesEncrypted) continue;
+                        prior.Add(manifest);
+                    }
+                    oldManifestCoverage = prior.Count;
+                    obsolete = ObsoletePlan.Measure(scanRoot,
+                        depotsToDownload.SelectMany(d => d.manifest.Files).Select(f => f.FileName),
+                        prior.SelectMany(m => m.Files).Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
+                            .Select(f => new ObsoletePlan.Candidate(f.FileName, checked((long)f.TotalSize), f.FileHash)), cts.Token);
+                }
                 long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
                 const long reserve = DiskBudget.Reserve;
                 bool fits = DiskBudget.Fits(free, estimate.AllocationGrowthBytes);
@@ -843,6 +940,12 @@ namespace DepotDownloader
                 { AllocationUnit = volume.AllocationUnit, PhysicalFreeBytes = volume.FreeBytes, EffectiveFreeBytes = free, estimate.AllocationGrowthBytes, ReserveBytes = reserve, Fits = fits }));
                 if (Config.PlanOnly)
                 {
+                    if (Config.PlanSourceDirectory != null)
+                    {
+                        var target = Config.PlanResolvedTarget;
+                        target.RequireSame(await RefreshCurrentPublicBuild(target.App, target.DepotIds()).ConfigureAwait(false));
+                        InstalledPlanBinding.Recheck(Config.PlanSourceAcf, Config.PlanOriginalAcf);
+                    }
                     Console.WriteLine("STEAMPATCH_PLAN " + System.Text.Json.JsonSerializer.Serialize(new
                     {
                         Depots = depotsToDownload.Select(d =>
@@ -853,6 +956,11 @@ namespace DepotDownloader
                             return new { info.DepotId, comparison.ManifestId, comparison.InstalledManifestId, comparison.ResolvedBranch, comparison.BranchBuild, comparison.ExplicitManifest, comparison.Status };
                         }).ToArray(),
                         InstalledScan = Config.PlanSourceDirectory != null,
+                        AppId = Config.PlanResolvedTarget?.App,
+                        TargetBuild = Config.PlanResolvedTarget?.Build,
+                        SourceAcfSHA256 = Config.PlanOriginalAcf == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Config.PlanOriginalAcf)),
+                        ReadOnly = true,
+                        MutationAuthorized = false,
                         InstalledBuild = Config.PlanInstalledBuild.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         estimate.TargetBytes,
                         estimate.ExistingBytes,
@@ -862,6 +970,12 @@ namespace DepotDownloader
                         PhysicalFreeBytes = volume.FreeBytes,
                         estimate.SamePositionBytes,
                         estimate.DownloadUpperBytes,
+                        estimate.DonorCandidateBytes,
+                        estimate.DonorIndexTruncated,
+                        ObsoleteFiles = obsolete,
+                        OldManifestCoverage = oldManifestCoverage,
+                        OldManifestRequired = Config.PlanInstalledDepots?.Count ?? 0,
+                        ObsoleteSpaceCredited = 0,
                         estimate.CompressedUpperBytes,
                         estimate.Files,
                         estimate.Chunks,
@@ -943,6 +1057,9 @@ namespace DepotDownloader
                         CurrentUpdateReceipt.RequirePresent(meta, binding, Config.CurrentHandoffDigest);
                     });
                 HandoffWitness.RecoverCommitted(meta, binding.App, Config.CurrentHandoffDigest);
+                if (Config.DeliveryFixtureLibrary != null)
+                    LibraryDelivery.DeliverFixture(Config.DeliveryFixtureLibrary, binding.App, Config.CurrentHandoffDigest, true, binding,
+                        () => binding.RequireSame(RefreshCurrentPublicBuild(binding.App, binding.DepotIds()).GetAwaiter().GetResult()));
                 Console.WriteLine("CURRENT_LAB_UPDATE_PASS");
             }
 
@@ -996,6 +1113,18 @@ namespace DepotDownloader
                 if (Config.LowSpace && oldManifest != null) PatchPlanning.ValidateManifest(oldManifest, depot.DepotId, lastManifestId);
             }
 
+            if (Config.PlanSourceDirectory != null && Config.PlanInstalledDepots.TryGetValue(depot.DepotId, out var installedId) && installedId != depot.ManifestId)
+            {
+                // Old Steam cache is a donor hint only. All candidate bytes are hashed
+                // against the fresh target; missing cache never prevents planning.
+                try
+                {
+                    var imported = SteamLibrary.ImportCached(depot.AppId, depot.DepotId, depot.DepotKey, configDir);
+                    if (imported != null && imported.ManifestGID == installedId) oldManifest = imported;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+                { Console.WriteLine("Old donor manifest unavailable; conservative estimate retained."); }
+            }
             if (Config.CurrentHandoffDigest == null && lastManifestId == depot.ManifestId && oldManifest != null)
             {
                 newManifest = oldManifest;
@@ -1223,7 +1352,7 @@ namespace DepotDownloader
                 crossFile = new CrossFileIndex(depot.InstallDir, depotFilesData.previousManifest.Files
                     .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget) && !protectedNames.Contains(Path.GetFullPath(Path.Combine(depot.InstallDir, f.FileName))))
                     .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
-                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))));
+                        new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID)))), token: cts.Token);
             }
             var parallelOptions = new ParallelOptions
             {
