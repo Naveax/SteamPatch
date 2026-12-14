@@ -36,10 +36,17 @@ try{
     if($o -notmatch 'Ambiguous relocation paths'){throw 'Conflicting directory not denied'}
     Remove-Item -LiteralPath $root
     $request=Join-Path $library 'request.json'
-    $entry=@{Library=$library;App=228980;Build=27272748;Original=$old;Depots=@{'228989'=[uint64]'2779919052309208394'}}
+    $entry=@{Library=$library;App=228980;Build=27272748;Original=$old;Depots=@{'228989'=[uint64]'2779919052309208394'};SpaceLimitMiB=63}
+    [IO.File]::WriteAllText($request,(ConvertTo-Json -InputObject $entry -Depth 6 -Compress))
+    $o=Invoke-Engine @('--library-relocation-run',$request) 1
+    if($o -notmatch 'LIBRARY_RELOCATION_SPACE .*"EffectiveFreeBytes":66060288.*"Fits":false' -or
+       (Test-Path -LiteralPath $root) -or !(Test-Path -LiteralPath $parked) -or (Digest $acf) -ne $old -or
+       (Compare-Object $before (PayloadHashes $parked) -Property Relative,Hash)){throw 'Insufficient space changed payload'}
+    $entry.SpaceLimitMiB=65
     [IO.File]::WriteAllText($request,(ConvertTo-Json -InputObject $entry -Depth 6 -Compress))
     $o=Invoke-Engine @('--library-relocation-run',$request)
-    if($o -notmatch 'LIBRARY_RELOCATION_RUN_PASS payloadCopies=0' -or (Test-Path -LiteralPath $parked) -or
+    if($o -notmatch 'LIBRARY_RELOCATION_SPACE .*"EffectiveFreeBytes":68157440.*"Fits":true' -or
+       $o -notmatch 'LIBRARY_RELOCATION_RUN_PASS payloadCopies=0' -or (Test-Path -LiteralPath $parked) -or
        !(Test-Path -LiteralPath $root) -or (Digest $acf) -eq $old -or
        (Digest $acf) -ne (Digest "$root\.DepotDownloader\appmanifest_228980.acf")){throw 'One-command relocation delivery failed'}
     $after=PayloadHashes $root
@@ -49,5 +56,5 @@ try{
     [IO.File]::WriteAllText($request,(ConvertTo-Json -InputObject $entry -Depth 6 -Compress))
     $o=Invoke-Engine @('--library-relocation-run',$request) 1
     if($o -notmatch 'Relocation target changed' -or (Compare-Object $after (PayloadHashes $root) -Property Relative,Hash)){throw 'Changed target accepted'}
-    Write-Output 'LIBRARY_RELOCATION_ACCEPTANCE_PASS park=1 parkRerun=1 oneCommand=1 rerun=1 denials=3 payloadCopies=0 freshDelivery=1'
+    Write-Output 'LIBRARY_RELOCATION_ACCEPTANCE_PASS park=1 parkRerun=1 oneCommand=1 rerun=1 denials=4 capMiB=65 payloadCopies=0 freshDelivery=1'
 }finally{Set-Location $original;if(Test-Path -LiteralPath $library){Remove-Item -LiteralPath $library -Recurse -Force}}

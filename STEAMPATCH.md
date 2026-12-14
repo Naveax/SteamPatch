@@ -298,5 +298,9 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual CDN batch accepted at effective 65 MiB: app 228980 required estimated 139264 bytes growth, app 1007 required zero. Both external manifests and all 13 payload files (93644779 bytes) were independently verified. At 63 MiB the first job was denied, the second did not start, and both payload trees and original ACF hashes remained unchanged. Successful re-entry preserved both payload trees.
 - This limit is a software admission budget, not a physical filesystem quota or measured peak space. Disposable fixtures only; live Steam low-space update remains disabled. Previous exact CI 49372794607 SUCCESS.
 
+## Relocation budget and recovery
+- One-command disposable relocation now propagates the optional effective space cap to the worker, checks its space evidence against the cap and rejects inadequate space. Completed delivery re-entry remains possible without payload downloads. The cap may be increased on retry without altering the immutable target binding.
+- Actual public CDN relocation acceptance passed at 65 MiB effective cap, including 63 MiB denial with unchanged parked payload and original external ACF, successful retry, completed rerun and changed target denial. Four denial cases, zero second payload trees, fresh external delivery. This is a software admission budget rather than a physical quota. Live Steam integration remains disabled.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

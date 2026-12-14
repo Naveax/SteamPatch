@@ -173,22 +173,49 @@ namespace DepotDownloader
             foreach (var arg in new[] { "-app", app.ToString(), "-dir", root, "-lab-update-current", digest, "-fixture-expected-target", JsonSerializer.Serialize(entry) })
                 start.ArgumentList.Add(arg);
             if (deliver) { start.ArgumentList.Add("-fixture-library-delivery"); start.ArgumentList.Add(library); }
+            if (entry.SpaceLimitMiB.HasValue)
+            {
+                start.ArgumentList.Add("-space-limit-mib");
+                start.ArgumentList.Add(entry.SpaceLimitMiB.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             start.ArgumentList.Add("-depot");
             foreach (var id in entry.Depots.Keys.Order()) start.ArgumentList.Add(id.ToString());
             using var child = Process.Start(start) ?? throw new IOException("Relocation worker unavailable.");
             child.StandardInput.Close();
             bool done = false;
+            bool resumed = false;
+            string spaceEvidence = null;
             async Task Pump(StreamReader reader, bool stdout)
             {
                 while (await reader.ReadLineAsync().ConfigureAwait(false) is string line)
-                    if (stdout && (line.StartsWith("CURRENT_LAB_UPDATE_PASS", StringComparison.Ordinal) || line == "LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0"))
-                        done = true;
+                {
+                    if (!stdout) continue;
+                    if (line.StartsWith("CURRENT_LAB_UPDATE_PASS", StringComparison.Ordinal)) done = true;
+                    if (line == "LIBRARY_DELIVERY_RESUME_PASS payloadDownloads=0") { done = true; resumed = true; }
+                    if (line.StartsWith("STEAMPATCH_SPACE ", StringComparison.Ordinal))
+                        spaceEvidence = line["STEAMPATCH_SPACE ".Length..];
+                }
             }
             await Task.WhenAll(Pump(child.StandardOutput, true), Pump(child.StandardError, false), child.WaitForExitAsync()).ConfigureAwait(false);
-            if (child.ExitCode != 0 || !done) throw new InvalidDataException("Relocation worker did not complete; workspace retained.");
+            if (spaceEvidence != null)
+            {
+                using var doc = JsonDocument.Parse(spaceEvidence);
+                var v = doc.RootElement;
+                long free = v.GetProperty("EffectiveFreeBytes").GetInt64(), growth = v.GetProperty("AllocationGrowthBytes").GetInt64();
+                bool fits = v.GetProperty("Fits").GetBoolean();
+                if (free < 0 || growth < 0 || (entry.SpaceLimitMiB.HasValue && free > checked(entry.SpaceLimitMiB.Value * 1024 * 1024)) ||
+                    fits != DiskBudget.Fits(free, growth))
+                    throw new InvalidDataException("Relocation worker space evidence differs.");
+                Console.WriteLine("LIBRARY_RELOCATION_SPACE " + JsonSerializer.Serialize(new { App = app, EffectiveFreeBytes = free, AllocationGrowthBytes = growth, Fits = fits }));
+                if (!fits) throw new InvalidDataException("Insufficient relocation space; workspace retained.");
+            }
+            if (child.ExitCode != 0 || !done || (entry.SpaceLimitMiB.HasValue && spaceEvidence == null && !resumed))
+                throw new InvalidDataException("Relocation worker did not complete; workspace retained.");
         }
         internal async Task RunFixture(FixtureBatch.Entry entry)
         {
+            if (entry.SpaceLimitMiB < 0 || entry.SpaceLimitMiB > long.MaxValue / (1024 * 1024))
+                throw new InvalidDataException("Invalid relocation space limit.");
             var target = new PublicBuildBinding(entry.App, entry.Build, entry.Depots);
             if (target.App != app || !string.Equals(entry.Original, digest, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Relocation target identity differs.");
