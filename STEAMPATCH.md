@@ -302,5 +302,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - One-command disposable relocation now propagates the optional effective space cap to the worker, checks its space evidence against the cap and rejects inadequate space. Completed delivery re-entry remains possible without payload downloads. The cap may be increased on retry without altering the immutable target binding.
 - Actual public CDN relocation acceptance passed at 65 MiB effective cap, including 63 MiB denial with unchanged parked payload and original external ACF, successful retry, completed rerun and changed target denial. Four denial cases, zero second payload trees, fresh external delivery. This is a software admission budget rather than a physical quota. Live Steam integration remains disabled.
 
+## No-op payload preparation and physical disk pressure acceptance
+- Lazy per-file donor index keyed by exact hash and length; unchanged files avoid building the index. With no local moves, same-length preparation avoids all writes, resize and durable flush while reporting missing chunks. Required resize and actual local writes retain durability boundaries.
+- Local Windows regression 2050/2050, including three no-op read-only preparation cases; the 256 MiB regression reused 254 MiB and fetched 2 MiB. Previous exact relocation CI 49375515892 SUCCESS.
+- The existing disposable Linux ext4 disk-full probe now also swaps two preallocated 8 MiB files while physical free space is below 8 MiB, verifies both hashes before and after the separate sparse-growth ENOSPC recovery, and retains the original journal/handle assertions. New physical probe compiled locally but requires hosted Linux execution; not yet claimed as accepted.
+- Current actual Steam snapshot remains non-idle/uncertain (six pending states, eight staging entries, one unreadable ACF), saved SteamPatch session absent. No live mutation or shutdown performed.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

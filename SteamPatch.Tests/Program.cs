@@ -17,6 +17,16 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     var receipt=new PatchReceipt(7,8,9,6);
     string payload=Path.Combine(lab,"payload.bin"), filler=Path.Combine(lab,"filler.bin");
     using(var f=File.Open(payload,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){f.SetLength(size);f.Flush(true);}
+    // Preallocated payloads are independent of the sparse growth probe.
+    string denseA=Path.Combine(lab,"dense-a.bin"),denseB=Path.Combine(lab,"dense-b.bin");
+    byte[] priorA=new byte[size],priorB=new byte[size];
+    new Random(15017).NextBytes(priorA);new Random(15018).NextBytes(priorB);
+    foreach(var item in new[]{(denseA,priorA),(denseB,priorB)})
+    {
+        using var f=File.Open(item.Item1,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+        f.Write(item.Item2);f.Flush(true);
+        if(DiskBudget.Allocated(f) is not long allocated||allocated<size)throw new Exception("Dense file not allocated.");
+    }
     PatchJournal.Begin(lab,receipt);
     using(var f=File.Open(filler,FileMode.CreateNew,FileAccess.Write,FileShare.None))
     {
@@ -29,6 +39,21 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     long remaining=DiskBudget.Query(lab).FreeBytes;
     if(remaining>=size||remaining<0)throw new Exception("Volume was not constrained.");
     var writer=new ScopedChunkWriter();using var gate=new SemaphoreSlim(1);
+    long beforeOverwrite=DiskBudget.Query(lab).FreeBytes;
+    // Each overwrite is larger than the remaining physical filesystem space.
+    await writer.WriteAsync(lab,"dense-a.bin",size,0,priorB,gate,default);
+    await writer.WriteAsync(lab,"dense-b.bin",size,0,priorA,gate,default);
+    foreach(var item in new[]{(denseA,priorB),(denseB,priorA)})
+    {
+        using var f=File.Open(item.Item1,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(f.Length!=size||!SHA256.HashData(f).AsSpan().SequenceEqual(SHA256.HashData(item.Item2)))
+            throw new Exception("Dense in-place overwrite differs.");
+    }
+    long afterOverwrite=DiskBudget.Query(lab).FreeBytes;
+    if(beforeOverwrite>=size||afterOverwrite>=size||writer.Active!=0||gate.CurrentCount!=1||
+        PatchJournal.Read(lab,7,8,9)!=receipt)
+        throw new Exception("Constrained overwrite evidence differs.");
+    Console.WriteLine($"REAL_LOWSPACE_DENSE_OVERWRITE_PASS files=2 bytes={2L*size} freeBefore={beforeOverwrite} freeAfter={afterOverwrite}");
     bool denied=false;
     try{await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);}
     catch(IOException ex) when(ex.Message.Contains("No space left on device",StringComparison.OrdinalIgnoreCase))
@@ -39,6 +64,12 @@ if (args.Length == 2 && args[0] == "--disk-full-probe")
     await writer.WriteAsync(lab,"payload.bin",size,0,data,gate,default);
     using(var f=File.Open(payload,FileMode.Open,FileAccess.Read,FileShare.Read))
         if(!LowSpacePatch.Matches(f,block,0))throw new Exception("Disk-full recovery verification failed.");
+    foreach(var item in new[]{(denseA,priorB),(denseB,priorA)})
+    {
+        using var f=File.Open(item.Item1,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(!SHA256.HashData(f).AsSpan().SequenceEqual(SHA256.HashData(item.Item2)))
+            throw new Exception("Recovered sparse write changed adjacent payload.");
+    }
     PatchJournal.Complete(lab,7,8,9);
     if(writer.Active!=0 || PatchJournal.Read(lab,7,8,9)!=null)throw new Exception("Disk-full completion failed.");
     Console.WriteLine($"REAL_ENOSPC_RECOVERY_PASS remainingBefore={remaining} bytes={size}");
@@ -1184,6 +1215,20 @@ try
     var absent=new CrossFileIndex(donorRoot,new[]{donor with{Name="missing.bin"}},1);
     Check(absent.SourceCount==0&&absent.TryRead(donorBlock)==null,"missing donor fallback");passed++;
     Console.WriteLine("BOUNDED_DONOR_INDEX_PASS 6 cases");
+    string unchangedPath=Path.Combine(root,"unchanged-no-write.bin");
+    byte[] unchangedData=new byte[4096];new Random(72019).NextBytes(unchangedData);
+    File.WriteAllBytes(unchangedPath,unchangedData);
+    var unchangedBlock=new LowSpacePatch.Block(0,unchangedData.Length,SHA1.HashData(unchangedData));
+    using(var noWrite=File.Open(unchangedPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+    {
+        Check(LowSpacePatch.Prepare(noWrite,unchangedData.Length,new[]{unchangedBlock},new[]{unchangedBlock},default).Count==0,
+            "unchanged file requires no writable handle");passed++;
+        var absentBlock=unchangedBlock with{Hash=new byte[20]};
+        Check(LowSpacePatch.Prepare(noWrite,unchangedData.Length,new[]{absentBlock},new[]{unchangedBlock},default).SequenceEqual(new[]{0}),
+            "same-length missing chunk leaves file untouched during prepare");passed++;
+    }
+    Check(File.ReadAllBytes(unchangedPath).AsSpan().SequenceEqual(unchangedData),"no-op prepare preserves payload");passed++;
+    Console.WriteLine("NOOP_PREPARE_PASS 3 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

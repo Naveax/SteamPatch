@@ -166,15 +166,21 @@ namespace DepotDownloader
         {
             RequireSingleLink(f);
             ValidateBlocks(targetLength, targets);
-            var source = new Dictionary<string, List<Block>>();
-            foreach (var b in old)
+            // Unchanged files need no donor index, length mutation or durable flush.
+            Dictionary<(string Hash, int Length), List<Block>> source = null;
+            void BuildSource()
             {
-                token.ThrowIfCancellationRequested();
-                if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
-                    b.Offset < 0 || b.Offset > long.MaxValue - b.Length) continue;
-                var k = Convert.ToHexString(b.Hash);
-                if (!source.TryGetValue(k, out var entries)) source[k] = entries = new();
-                entries.Add(b);
+                if (source != null) return;
+                source = new();
+                foreach (var b in old)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
+                        b.Offset < 0 || b.Offset > long.MaxValue - b.Length) continue;
+                    var k = (Convert.ToHexString(b.Hash), b.Length);
+                    if (!source.TryGetValue(k, out var entries)) source[k] = entries = new();
+                    entries.Add(b);
+                }
             }
             var moves = new Dictionary<int, Move>();
             var missing = new HashSet<int>();
@@ -187,12 +193,23 @@ namespace DepotDownloader
                 {
                     moves[i] = new Move(i, -1); continue;
                 }
-                if (source.TryGetValue(Convert.ToHexString(b.Hash), out var candidates))
+                BuildSource();
+                if (source.TryGetValue((Convert.ToHexString(b.Hash), b.Length), out var candidates))
                 {
                     var match = candidates.FirstOrDefault(c => c.Length == b.Length && Matches(f, b, c.Offset));
                     if (match != null) { moves[i] = new Move(i, match.Offset); continue; }
                 }
                 missing.Add(i);
+            }
+
+            if (moves.Count == 0)
+            {
+                if (f.Length != targetLength)
+                {
+                    f.SetLength(targetLength);
+                    f.Flush(true);
+                }
+                return missing.OrderBy(i => i).ToList();
             }
 
             // A reader must execute before any move overwriting its source.
@@ -312,7 +329,7 @@ namespace DepotDownloader
                 }
                 Release(i);
             }
-            f.SetLength(targetLength);
+            if (f.Length != targetLength) f.SetLength(targetLength);
             f.Flush(true);
             return missing.OrderBy(i => i).ToList();
         }
