@@ -331,5 +331,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Synthetic obsolete planning selftest passed, including modified content, duplicate paths, missing files, unsafe paths and index truncation. Actual read-only Steamworks app 228980 plan covered 8/8 installed manifests, 182 files and 262144485 bytes at target positions, zero obsolete candidates, original ACF unchanged. This actual case is same-build, not a cross-build deletion acceptance.
 - Desktop analysis shows old-manifest coverage and obsolete candidate counts. Prior exact CI 49379485212 Windows/Linux SUCCESS. Live low-space updates and depot membership changes remain unsupported.
 
+## Standalone native request recovery and stage-aware admission
+- A separate desktop recovery action observes the persisted native Steam request without requiring login or a fresh scan, and never dispatches a new request. Four synthetic UI gate checks passed, including busy and completed receipt denial.
+- Native admission now checks download and staging counters, rejects malformed or inconsistent counters and existing staging work, and keeps the native queue separate from direct low-space writes. Seventeen queue classification checks and seven orchestration checks pass, plus durable receipt, DPAPI, desktop and ten lifecycle fixture checks.
+- Windows physical disk acceptance is blocked in the connected local session because the process is not elevated. No host disk was filled or partition changed. Live Steam still running and no saved SteamPatch account session present; no actual Steam update request issued in this change.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

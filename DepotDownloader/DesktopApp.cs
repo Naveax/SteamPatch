@@ -32,13 +32,14 @@ namespace DepotDownloader
         readonly ProgressBar progress = new();
         readonly Button refresh = new(), scan = new(), copy = new(), cancel = new(), login = new(), forget = new(), updateAll = new();
         readonly CheckBox onlyUpdates = new();
-        readonly Button plan = new();
+        readonly Button plan = new(), resumeNative = new();
         uint planningApp;
         PublicBuildBinding planningTarget;
         bool planReceived;
         readonly HashSet<uint> available = new();
         readonly Dictionary<uint, PublicBuildBinding> nativeTargets = new();
         CancellationTokenSource nativeCancellation;
+        string nativeQueueRoot = NativeSteamReceipt.DefaultRoot();
         readonly Label accountStatus = new();
         bool scanComplete;
         bool receivingScan;
@@ -136,6 +137,34 @@ namespace DepotDownloader
                                 try { app.HandleLine(planRecord); throw new InvalidOperationException("Stale plan accepted."); }
                                 catch (InvalidDataException) { if (app.planReceived) throw new InvalidOperationException("Stale plan promoted."); }
                                 app.planningApp = 0; app.planningTarget = null;
+                                string fixtureQueue = Path.Combine(Path.GetTempPath(), "SteamPatch-resume-ui-" + Guid.NewGuid().ToString("N"));
+                                Directory.CreateDirectory(fixtureQueue);
+                                string priorRoot = app.nativeQueueRoot;
+                                try
+                                {
+                                    app.nativeQueueRoot = fixtureQueue;
+                                    app.scanComplete = false;
+                                    app.SelectGame();
+                                    if (app.resumeNative.Enabled) throw new InvalidOperationException("Resume enabled without pending receipt.");
+                                    string log = Path.Combine(fixtureQueue, "content.log");
+                                    File.WriteAllText(log, "fixture\n");
+                                    var receipt = NativeSteamReceipt.Begin(fixtureQueue, new PublicBuildBinding(fixture, 42, new Dictionary<uint, ulong> { { 1004, 123 } }), SteamClientEvidence.Capture(log));
+                                    app.SelectGame();
+                                    if (!app.resumeNative.Enabled || app.copy.Enabled || app.updateAll.Enabled)
+                                        throw new InvalidOperationException("Independent native recovery gate differs.");
+                                    app.busy = true; app.SelectGame();
+                                    if (app.resumeNative.Enabled) throw new InvalidOperationException("Recovery enabled during worker operation.");
+                                    app.busy = false;
+                                    NativeSteamReceipt.Complete(fixtureQueue, receipt);
+                                    app.SelectGame();
+                                    if (app.resumeNative.Enabled) throw new InvalidOperationException("Completed recovery still enabled.");
+                                    Console.WriteLine("DESKTOP_NATIVE_RESUME_GATE_PASS cases=4");
+                                }
+                                finally
+                                {
+                                    app.nativeQueueRoot = priorRoot; app.busy = false;
+                                    Directory.Delete(fixtureQueue, true);
+                                }
                                 Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS updateFilter=PASS installedPlan=PASS");
                                 result = 0;
                             }
@@ -210,10 +239,10 @@ namespace DepotDownloader
             games.SelectionChanged += (_, _) => SelectGame();
             body.Controls.Add(games, 0, 0);
 
-            var side = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16), RowCount = 8, ColumnCount = 1 };
+            var side = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16), RowCount = 9, ColumnCount = 1 };
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 73)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             detail.Dock = DockStyle.Fill; detail.Font = new Font("Segoe UI", 13, FontStyle.Bold); detail.ForeColor = Ink;
             result.Dock = DockStyle.Fill; result.ForeColor = Muted; result.AutoEllipsis = true;
@@ -233,9 +262,12 @@ namespace DepotDownloader
             Style(plan, "Düşük alan analizi", false);
             plan.Click += async (_, _) => await PlanAsync();
             side.Controls.Add(plan, 0, 5);
-            side.Controls.Add(activity, 0, 6);
+            Style(resumeNative, "Önceki Steam işlemini takip et", false);
+            resumeNative.Click += async (_, _) => await NativeUpdateAsync(false, true);
+            side.Controls.Add(resumeNative, 0, 6);
+            side.Controls.Add(activity, 0, 7);
             var liveNote = new Label { Text = "Steam modu: Steam kendi günceller. Düşük alan motoru henüz kapalı.", Dock = DockStyle.Fill, ForeColor = Muted };
-            side.Controls.Add(liveNote, 0, 7);
+            side.Controls.Add(liveNote, 0, 8);
             body.Controls.Add(side, 1, 0); root.Controls.Add(body, 0, 3);
             var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(0, 12, 0, 3) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
@@ -325,7 +357,7 @@ namespace DepotDownloader
             try { free.Text = g == null ? "—" : FormatBytes(DiskBudget.Query(g.Directory).FreeBytes); } catch { free.Text = "—"; }
             scan.Enabled = !busy && inventory.Count > 0;
             plan.Enabled = !busy && g != null && g.Depots.Count > 0 && g.Branch == "public";
-            copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && (nativeTargets.Count > 0 || NativeSteamReceipt.PendingExists(NativeSteamReceipt.DefaultRoot())); login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
+            copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && nativeTargets.Count > 0; resumeNative.Enabled = !busy && NativeSteamReceipt.PendingExists(nativeQueueRoot); login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
             refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy;
         }
 
@@ -571,16 +603,16 @@ namespace DepotDownloader
             });
         }
 
-        async Task NativeUpdateAsync(bool all)
+        async Task NativeUpdateAsync(bool all, bool resumeOnly = false)
         {
-            if (busy || !scanComplete) return;
+            if (busy || (!resumeOnly && !scanComplete)) return;
             var selected = Selected;
-            var targets = nativeTargets.Values.Where(t => all || t.App == selected?.AppId).OrderBy(t => t.App).ToArray();
-            if (targets.Length == 0 && !NativeSteamReceipt.PendingExists(NativeSteamReceipt.DefaultRoot())) return;
-            if (MessageBox.Show(this, "Steam kendi doğrulama ve güncelleme işlemini yapacak. Normal Steam disk alanı gereksinimi geçerlidir. Diğer aktarımlar bitene kadar beklenir. Düşük alan modu değildir. Devam edilsin mi?", "Steam güncelleme modu", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            var targets = resumeOnly ? Array.Empty<PublicBuildBinding>() : nativeTargets.Values.Where(t => all || t.App == selected?.AppId).OrderBy(t => t.App).ToArray();
+            if (targets.Length == 0 && !NativeSteamReceipt.PendingExists(nativeQueueRoot)) return;
+            if (!resumeOnly && MessageBox.Show(this, "Steam kendi doğrulama ve güncelleme işlemini yapacak. Normal Steam disk alanı gereksinimi geçerlidir. Diğer aktarımlar bitene kadar beklenir. Düşük alan modu değildir. Devam edilsin mi?", "Steam güncelleme modu", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             await RunOperation(async () =>
             {
-                string queueRoot = NativeSteamReceipt.DefaultRoot();
+                string queueRoot = nativeQueueRoot;
                 LowSpacePatch.GuardMetadata(queueRoot); Directory.CreateDirectory(queueRoot);
                 string queueLock = Path.Combine(queueRoot, "native-queue.lock");
                 LowSpacePatch.GuardMetadata(queueLock);
@@ -591,6 +623,7 @@ namespace DepotDownloader
                 try
                 {
                     var pending = NativeSteamReceipt.Load(queueRoot);
+                    if (resumeOnly && pending == null) { Log("Bekleyen Steam takip kaydı yok."); return; }
                     if (pending != null)
                     {
                         Log("Önceki Steam işlemi takip ediliyor: " + pending.App);

@@ -24,12 +24,13 @@ namespace DepotDownloader
             // Exactly FullyInstalled|UpdateRequired is a queued update, not
             // an active transfer. The native Steam scheduler owns its order.
             // This exception must never be used for direct payload mutation.
-            if (game.StateFlags == 6) return false;
-            if (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded) return false;
-            return true;
+            return !TargetReady(game);
         }
         internal static bool TargetReady(SteamLibrary.InstalledGame game)
-            => game.StateFlags == 6 || (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded);
+            => game.BytesToStage != ulong.MaxValue && game.BytesStaged == game.BytesToStage && game.StagingSize == 0 &&
+                game.BytesToDownload != ulong.MaxValue && game.BytesDownloaded != ulong.MaxValue &&
+                game.BytesDownloaded <= game.BytesToDownload &&
+                (game.StateFlags == 6 || (game.StateFlags == 4 && game.BytesToDownload == game.BytesDownloaded));
         internal enum Admission { Ready, Wait, Invalid }
 
         internal static async Task<UpdateBatch.Outcome> ExecuteAsync(PublicBuildBinding target, Action<string> report, CancellationToken token, string queueRoot)
@@ -113,7 +114,13 @@ namespace DepotDownloader
             if (!TargetReady(installed) || !TargetReady(installed with { StateFlags = 6, BytesToDownload = 10 }) ||
                 TargetReady(installed with { StateFlags = 1026 }) || TargetReady(installed with { StateFlags = 64 }) ||
                 TargetReady(installed with { StateFlags = 4, BytesToDownload = 10 })) return 1;
-            Console.WriteLine("NATIVE_QUEUE_CLASSIFICATION_PASS cases=11");
+            if (TargetReady(installed with { StateFlags = 6, BytesToStage = 1 }) ||
+                TargetReady(installed with { StagingSize = 1 }) ||
+                TargetReady(installed with { StateFlags = 6, BytesToDownload = ulong.MaxValue }) ||
+                TargetReady(installed with { BytesToStage = ulong.MaxValue, BytesStaged = ulong.MaxValue }) ||
+                TargetReady(installed with { StateFlags = 6, BytesDownloaded = 1 }) ||
+                !OtherTransfer(installed with { StateFlags = 6, BytesToStage = 1 }, app)) return 1;
+            Console.WriteLine("NATIVE_QUEUE_CLASSIFICATION_PASS cases=17");
             int sent = 0, checks = 0, reads = 0;
             var cursor = new SteamClientEvidence.Cursor(0, "fixture", 0, "fixture");
             var done = SteamClientEvidence.Observation.Completed;

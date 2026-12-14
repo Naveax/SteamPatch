@@ -107,7 +107,7 @@ namespace DepotDownloader
                             if (pending)
                             {
                                 transfers++;
-                                if (flags == 6 && stage == staged && stagingSize == 0) queued++;
+                                if (flags == 6 && downloaded <= download && stage == staged && stagingSize == 0 && download != ulong.MaxValue && stage != ulong.MaxValue) queued++;
                                 Note(new(app, "pending", flags, download >= downloaded ? download - downloaded : null, stage >= staged ? stage - staged : null));
                             }
                             string folder = state["installdir"].Value;
