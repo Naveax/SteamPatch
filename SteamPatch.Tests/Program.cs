@@ -1278,6 +1278,19 @@ try
             "same-length missing chunk leaves file untouched during prepare");passed++;
     }
     Check(File.ReadAllBytes(unchangedPath).AsSpan().SequenceEqual(unchangedData),"no-op prepare preserves payload");passed++;
+    using(var sequential=File.Open(unchangedPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+    {
+        var first=new LowSpacePatch.Block(0,2048,SHA1.HashData(unchangedData.AsSpan(0,2048)));
+        var second=new LowSpacePatch.Block(2048,2048,SHA1.HashData(unchangedData.AsSpan(2048,2048)));
+        Check(LowSpacePatch.MatchesAtLength(sequential,first,0,4096)&&
+            LowSpacePatch.MatchesAtLength(sequential,second,2048,4096)&&sequential.Position==4096,
+            "sequential plan matches adjacent chunks");passed++;
+        Check(!LowSpacePatch.MatchesAtLength(sequential,second,2049,4096)&&
+            !LowSpacePatch.MatchesAtLength(sequential,second,0,1024),"known length bounds");passed++;
+        Check(!LowSpacePatch.MatchesAtLength(sequential,second with{Hash=new byte[20]},2048,4096),
+            "sequential plan still verifies hashes");passed++;
+    }
+    Console.WriteLine("SEQUENTIAL_PLAN_MATCH_PASS 3 cases");
     Console.WriteLine("NOOP_PREPARE_PASS 3 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }

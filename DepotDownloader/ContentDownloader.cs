@@ -906,7 +906,15 @@ namespace DepotDownloader
                             new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
                     donors = new CrossFileIndex(scanRoot, donorSources, token: cts.Token);
                 }
-                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors);
+                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors,
+                    Config.PlanSourceDirectory == null ? null : (done, total) => Console.WriteLine("STEAMPATCH_PLAN_PROGRESS " +
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            AppId = Config.PlanResolvedTarget.App,
+                            TargetBuild = Config.PlanResolvedTarget.Build,
+                            ScannedBytes = done,
+                            TotalBytes = total
+                        })));
                 ObsoletePlan.Result obsolete = null;
                 int oldManifestCoverage = 0;
                 if (Config.PlanOnly && Config.PlanSourceDirectory != null)

@@ -36,6 +36,8 @@ namespace DepotDownloader
         uint planningApp;
         PublicBuildBinding planningTarget;
         bool planReceived;
+        long planProgressBytes, planProgressTotal = -1;
+        uint planProgressBuild;
         readonly HashSet<uint> available = new();
         readonly Dictionary<uint, PublicBuildBinding> nativeTargets = new();
         CancellationTokenSource nativeCancellation;
@@ -130,7 +132,21 @@ namespace DepotDownloader
                                     Fits = true,
                                     Depots = new[] { new { DepotId = 1004u, ManifestId = "123" } }
                                 });
+                                string Progress(long done, long total, uint build = 42) => "STEAMPATCH_PLAN_PROGRESS " +
+                                    JsonSerializer.Serialize(new { AppId = fixture, TargetBuild = build, ScannedBytes = done, TotalBytes = total });
+                                app.HandleLine(Progress(0, 1024));
+                                app.HandleLine(Progress(512, 1024));
+                                if (app.progress.Value != 50) throw new InvalidOperationException("Plan progress not measured.");
+                                foreach (var invalid in new[] { Progress(511, 1024), Progress(513, 1025), Progress(513, 1024, 43) })
+                                {
+                                    try { app.HandleLine(invalid); throw new InvalidOperationException("Invalid progress accepted."); }
+                                    catch (InvalidDataException) { }
+                                }
+                                try { app.HandleLine(planRecord); throw new InvalidOperationException("Incomplete plan promoted."); }
+                                catch (InvalidDataException) { if (app.planReceived) throw new InvalidOperationException("Incomplete plan state promoted."); }
+                                app.HandleLine(Progress(1024, 1024));
                                 app.HandleLine(planRecord);
+                                Console.WriteLine("DESKTOP_PLAN_PROGRESS_PASS cases=5");
                                 if (!app.planReceived || !app.journal.Text.Contains("256 B") || !app.journal.Text.Contains("Eski manifest kapsamı: 1/1")) throw new InvalidOperationException("Plan result smoke failed.");
                                 app.planReceived = false;
                                 app.planningTarget = new PublicBuildBinding(fixture, 43, new Dictionary<uint, ulong> { { 1004, 123 } });
@@ -439,6 +455,23 @@ namespace DepotDownloader
             }
             if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; accountStatus.Text = DesktopSession.Exists ? "Bağlı" : "Onaylandı"; Log("Steam oturumu onaylandı."); return; }
 
+            if (line.StartsWith("STEAMPATCH_PLAN_PROGRESS ", StringComparison.Ordinal))
+            {
+                if (planningApp == 0 || planReceived) return;
+                using var progressRecord = JsonDocument.Parse(line["STEAMPATCH_PLAN_PROGRESS ".Length..]);
+                var v = progressRecord.RootElement;
+                long done = v.GetProperty("ScannedBytes").GetInt64(), total = v.GetProperty("TotalBytes").GetInt64();
+                uint build = v.GetProperty("TargetBuild").GetUInt32();
+                if (v.GetProperty("AppId").GetUInt32() != planningApp || build == 0 ||
+                    (planningTarget != null && build != planningTarget.Build) || (planProgressBuild != 0 && build != planProgressBuild) ||
+                    total < 0 || done < planProgressBytes || done > total || (planProgressTotal >= 0 && planProgressTotal != total))
+                    throw new InvalidDataException("Invalid planning progress.");
+                planProgressBytes = done; planProgressTotal = total; planProgressBuild = build;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = total == 0 ? 100 : (int)(100.0 * done / total);
+                status.Text = "Dosya analizi: " + FormatBytes(done) + " / " + FormatBytes(total);
+                return;
+            }
             if (line.StartsWith("STEAMPATCH_PLAN ", StringComparison.Ordinal))
             {
                 if (planningApp == 0 || planReceived) throw new InvalidDataException("Unexpected plan result.");
@@ -457,6 +490,8 @@ namespace DepotDownloader
                         throw new InvalidDataException("Invalid plan depot.");
                 var target = new PublicBuildBinding(planningApp, v.GetProperty("TargetBuild").GetUInt32(), manifests);
                 planningTarget?.RequireSame(target);
+                if (planProgressTotal >= 0 && (planProgressTotal != total || planProgressBytes != total || planProgressBuild != target.Build))
+                    throw new InvalidDataException("Incomplete or mismatched planning coverage.");
                 if (total < 0 || reuse < 0 || reuse > total || download != total - reuse || growth < 0 || reserve < 0)
                     throw new InvalidDataException("Invalid plan counters.");
                 Log("Hedef boyut: " + FormatBytes(total));
@@ -584,7 +619,7 @@ namespace DepotDownloader
                         if (await ExecuteAsync(new[] { "--desktop-login" }, temp) != 0 || !DesktopSession.Exists)
                             throw new InvalidOperationException("Steam hesabı bağlanamadı.");
                     }
-                    planningApp = game.AppId; planReceived = false;
+                    planningApp = game.AppId; planReceived = false; planProgressBytes = 0; planProgressTotal = -1; planProgressBuild = 0;
                     nativeTargets.TryGetValue(game.AppId, out planningTarget);
                     var args = new List<string> { "-app", game.AppId.ToString(), "-dir", temp, "-plan-installed" };
                     if (planningTarget != null)

@@ -347,5 +347,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Donor indexing guards consecutive source paths once during construction, rechecks every actual read, accepts cancellation during indexing and candidate validation, and explicitly reports per-key truncation. Read-only estimates hash candidate bytes through the existing pooled matcher instead of allocating a returned payload per candidate.
 - Local Windows regression 2055/2055 PASS (11 donor-index checks). No measured large-game speedup claimed yet. Live low-space integration is still not accepted.
 
+## Sequential installed planning and measured progress
+- Installed planning scans chunks in offset order with sequential file access, one captured file length and a final length recheck, pooled SHA-1 verification and no redundant seek at the current offset. Progress reports measured target bytes covered, not download progress. Desktop checks monotonic progress, exact app/build, stable total and complete coverage before accepting the final result.
+- Local regression 2058/2058 PASS, including three new sequential matcher checks; desktop progress acceptance five cases PASS. Actual read-only app 228980 scan reported 262144485/262144485 bytes covered with two progress records, exact current target and unchanged source ACF. Elapsed 10005 ms includes network and startup; no comparative speedup claim.
+- A new account-backed Blender historical fixture download was attempted outside the live Steam library. The first run hit the test harness deadline, the second returned exit 1 after passing allocation admission. The isolated pending journal is retained. Full changed-content cross-build recovery remains unaccepted; the harness removed detailed failure logs, so root cause is not established. No live payload writes performed.
+- Prior exact CI 49407056704 Windows/Linux SUCCESS. Final release remains blocked on live integration and client acknowledgement.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

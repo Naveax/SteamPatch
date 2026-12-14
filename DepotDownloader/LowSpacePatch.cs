@@ -130,13 +130,19 @@ namespace DepotDownloader
             GuardMetadata(full);
         }
         internal static bool Matches(FileStream f, Block b, long offset)
+            => MatchesAtLength(f, b, offset, f.Length);
+
+        // A sequential read-only scan captures the length once and rechecks it
+        // at the end. Short reads still fail rather than becoming a match.
+        internal static bool MatchesAtLength(FileStream f, Block b, long offset, long length)
         {
-            if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes || offset < 0 || offset > f.Length || b.Length > f.Length - offset) return false;
+            if (b == null || b.Hash == null || b.Hash.Length != 20 || b.Length <= 0 || b.Length > MaxBlockBytes ||
+                length < 0 || offset < 0 || offset > length || b.Length > length - offset) return false;
             var buffer = ArrayPool<byte>.Shared.Rent(b.Length);
             try
             {
                 var data = buffer.AsSpan(0, b.Length);
-                f.Position = offset;
+                if (f.Position != offset) f.Position = offset;
                 f.ReadExactly(data);
                 Span<byte> hash = stackalloc byte[20];
                 SHA1.HashData(data, hash);
