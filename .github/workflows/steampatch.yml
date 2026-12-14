@@ -30,6 +30,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: bash tests/Invoke-DiskFullAcceptance.sh
+      - name: Installed metadata readback regression
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/Invoke-InstalledReadbackAcceptance.ps1
       - name: Windows reversible delivery rehearsal
         if: runner.os == 'Windows'
         shell: powershell

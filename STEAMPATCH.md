@@ -235,5 +235,10 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual public CDN acceptance app 228980/depot 228989: historical manifest 5753583882400741046 to current 2779919052309208394, build 27272748, 65 MiB effective space cap. External ACF StateFlags=4 and new build/manifest verified. Standalone delivery: 1 commit, 1 simulated missing completion recovery, 2 idempotence checks, 5 denials. Automatic delivery: one command, fresh binding, no payload copies; incorrect external ACF rejected before payload mutation.
 - These are disposable fixture tests, not a live Steam client recognition test. No live mutation authorization, no automatic Steam restart or generic overlay/depot membership guarantee. Actual abrupt process loss during this new external commit is not yet proven. Real-account V0.25 saved session still absent on the test machine.
 
+## Installed Steam metadata readback
+- Read-only exact build/depot identity, completed StateFlags, historical equal counters, target staging and local recovery records are checked before a matching server manifest is reported as current. Ambiguous or unreadable metadata is unknown, not a successful update. No ACF writes or client restart.
+- Windows local acceptance: 3 positive and 17 denial cases; fixture file digests unchanged. Actual Stick Fight installed build 24952802 and two exact depot manifests passed local metadata readback. This is not fresh payload verification or Steam client recognition of a changed build.
+- Previous exact automatic fixture delivery CI 49163468341 Windows/Linux SUCCESS. Live mutation remains disabled.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

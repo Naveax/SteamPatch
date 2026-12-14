@@ -64,6 +64,11 @@ namespace DepotDownloader
                 finally { ContentDownloader.ShutdownSteam3(); }
             }
 #endif
+            if (args.Length > 0 && args[0] == "--verify-installed-metadata")
+            {
+                try { return SteamInstalledReadback.Inspect(args); }
+                catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException) { Console.Error.WriteLine(e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--library-delivery-fixture")
             {
                 if (args.Length != 4 || !uint.TryParse(args[2], out var deliveryApp)) return 1;

@@ -640,6 +640,11 @@ namespace DepotDownloader
                         {
                             build = target.Build;
                             status = DesktopUpdateStatus.Classify(game.BuildId, game.Depots, target, game.UpdateHint);
+                            if (status == "current")
+                            {
+                                try { SteamInstalledReadback.Verify(SteamLibrary.DefaultRoot(), target); }
+                                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { status = "unknown"; }
+                            }
                         }
                     }
                 }
