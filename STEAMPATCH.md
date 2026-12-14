@@ -287,5 +287,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Actual public Steamworks app 228980: build 27272748, eight depots, 182 files, 374 chunks, 262144485 bytes all matched in place, zero payload download estimate, 24576 allocation growth estimate plus 67108864 reserve. Subset planning rejected without changing the source ACF. No actual live update, no game file writes.
 - Previous relocation CI 49367237827 Windows/Linux SUCCESS. New single-file package and desktop/session smoke passed. Live low-space mutation remains disabled.
 
+## Bounded donor reuse analysis
+- Cross-file donor index now bounds the number of examined sources to 250000 (32 per exact hash and length), reports truncation and rehashes candidate bytes on access. Missing, corrupt or unindexed blocks retain CDN fallback.
+- Installed plans can use cached old manifest positions when the installed and target manifest differ. Cached manifests are read through guarded single-link handles with a 128 MiB limit; only the unique existing installation is considered. All donor bytes must match the fresh target block hash.
+- Desktop analysis reports verified donor candidate bytes separately from the conservative download upper bound; possible donors are not a promise of successful dependency scheduling or exact download volume.
+- Local offline regression 2047/2047, including six donor-index cases; portable and desktop compilation passed. Prior exact CI 49370657909 Windows/Linux SUCCESS. The moved-block estimator has synthetic index coverage, not a real installed changed-build acceptance. Live low-space writes remain disabled.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

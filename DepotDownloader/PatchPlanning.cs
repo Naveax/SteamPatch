@@ -12,7 +12,7 @@ namespace DepotDownloader
 {
     internal static class PatchPlanning
     {
-        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long AllocationGrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks);
+        internal record Estimate(long TargetBytes, long ExistingBytes, long GrowthBytes, long AllocationGrowthBytes, long SamePositionBytes, long DownloadUpperBytes, long CompressedUpperBytes, int Files, int Chunks, long DonorCandidateBytes, bool DonorIndexTruncated);
 
         internal static void ValidateManifest(DepotManifest manifest, uint depot, ulong gid)
         {
@@ -53,9 +53,9 @@ namespace DepotDownloader
                         throw new InvalidDataException("File is an ancestor of another manifest path.");
         }
 
-        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token, long allocationUnit)
+        internal static Estimate Measure(string root, IEnumerable<DepotManifest.FileData> files, bool scan, CancellationToken token, long allocationUnit, CrossFileIndex donors = null)
         {
-            long target = 0, existing = 0, growth = 0, allocation = 0, same = 0, compressed = 0;
+            long target = 0, existing = 0, growth = 0, allocation = 0, same = 0, compressed = 0, donorBytes = 0;
             int count = 0, chunks = 0;
             foreach (var f in files)
             {
@@ -82,10 +82,14 @@ namespace DepotDownloader
                     chunks++;
                     var b = new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID);
                     if (stream != null && LowSpacePatch.Matches(stream, b, b.Offset)) same = checked(same + b.Length);
-                    else compressed = checked(compressed + c.CompressedLength);
+                    else
+                    {
+                        compressed = checked(compressed + c.CompressedLength);
+                        if (donors?.TryRead(b) != null) donorBytes = checked(donorBytes + b.Length);
+                    }
                 }
             }
-            return new(target, existing, growth, allocation, same, target - same, compressed, count, chunks);
+            return new(target, existing, growth, allocation, same, target - same, compressed, count, chunks, donorBytes, donors?.Truncated ?? false);
         }
     }
 }

@@ -1165,6 +1165,25 @@ try
     File.WriteAllText(logPath,evidence+evidence);
     Check(SteamClientEvidence.Observe(logPath,rotationCursor,clientTarget)==clientUnknown,"client rotated identical prefix rejected");passed++;
     Console.WriteLine("STEAM_CLIENT_EVIDENCE_PASS 16 cases");
+    string donorRoot=Path.Combine(root,"bounded-donors");
+    Directory.CreateDirectory(donorRoot);
+    byte[] donorData=Enumerable.Range(0,4096).Select(i=>(byte)(i%251)).ToArray();
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),donorData);
+    var donorBlock=new LowSpacePatch.Block(0,donorData.Length,SHA1.HashData(donorData));
+    var donor=new CrossFileIndex.Source("old.bin",donorBlock);
+    var donorIndex=new CrossFileIndex(donorRoot,new[]{donor},1);
+    Check(donorIndex.SourceCount==1&&!donorIndex.Truncated&&donorIndex.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor exact match");passed++;
+    var capped=new CrossFileIndex(donorRoot,Enumerable.Repeat(donor,10000),8);
+    Check(capped.Truncated&&capped.SourceCount==8&&capped.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor index cap preserves accepted candidates");passed++;
+    var malformedDonor=new CrossFileIndex(donorRoot,new[]{donor with{Block=donorBlock with{Length=2048}},donor},2);
+    Check(malformedDonor.TryRead(donorBlock).AsSpan().SequenceEqual(donorData),"bounded donor identity includes length");passed++;
+    var digestBefore=SHA256.HashData(File.ReadAllBytes(Path.Combine(donorRoot,"old.bin")));
+    Check(donorIndex.TryRead(donorBlock with{Hash=new byte[20]})==null&&digestBefore.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(Path.Combine(donorRoot,"old.bin")))),"bounded donor invalid hash read-only denial");passed++;
+    File.WriteAllBytes(Path.Combine(donorRoot,"old.bin"),new byte[donorData.Length]);
+    Check(donorIndex.TryRead(donorBlock)==null,"bounded donor rehash rejects changed bytes");passed++;
+    var absent=new CrossFileIndex(donorRoot,new[]{donor with{Name="missing.bin"}},1);
+    Check(absent.SourceCount==0&&absent.TryRead(donorBlock)==null,"missing donor fallback");passed++;
+    Console.WriteLine("BOUNDED_DONOR_INDEX_PASS 6 cases");
     Console.WriteLine($"PASS {passed}; target bytes={total}; fetched bytes={fetched}");
 }
 finally { Directory.Delete(root,true); }

@@ -77,7 +77,7 @@ namespace DepotDownloader
         internal static DepotManifest ImportCached(uint app, uint depot, byte[] key, string destination)
         {
             var root = DefaultRoot();
-            var candidates = Discover(root).Where(g => g.AppId == app && g.Depots.ContainsKey(depot)).ToArray();
+            var candidates = Discover(root).Where(g => g.AppId == app && Directory.Exists(g.Directory) && g.Depots.ContainsKey(depot)).ToArray();
             if (candidates.Length != 1)
             {
                 Console.WriteLine("Steam source depot not unique or absent; verifying target positions instead.");
@@ -89,7 +89,11 @@ namespace DepotDownloader
             {
                 var path = Path.Combine(cache, $"{depot}_{gid}.manifest");
                 if (!File.Exists(path)) continue;
-                var manifest = DepotManifest.LoadFromFile(path);
+                LowSpacePatch.GuardMetadata(path);
+                using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                LowSpacePatch.RequireSingleLink(stream);
+                if (stream.Length <= 0 || stream.Length > 128L * 1024 * 1024) throw new InvalidDataException("Steam cache manifest size invalid.");
+                var manifest = DepotManifest.Deserialize(stream);
                 if (manifest.DepotID != depot || manifest.ManifestGID != gid) throw new InvalidDataException("Steam cache identity mismatch.");
                 if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(key))
                     throw new InvalidDataException("Steam cache filename decryption failed.");

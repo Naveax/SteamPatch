@@ -898,7 +898,17 @@ namespace DepotDownloader
                     InstalledPlanBinding.Recheck(Config.PlanSourceAcf, Config.PlanOriginalAcf);
                 }
                 var volume = DiskBudget.Query(scanRoot);
-                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit);
+                CrossFileIndex donors = null;
+                if (Config.PlanOnly && Config.PlanSourceDirectory != null)
+                {
+                    var donorSources = depotsToDownload.Where(d => d.previousManifest != null)
+                        .SelectMany(d => d.previousManifest.Files)
+                        .Where(f => !f.Flags.HasFlag(EDepotFileFlag.Directory) && string.IsNullOrEmpty(f.LinkTarget))
+                        .SelectMany(f => f.Chunks.Select(c => new CrossFileIndex.Source(f.FileName,
+                            new LowSpacePatch.Block(checked((long)c.Offset), checked((int)c.UncompressedLength), c.ChunkID))));
+                    donors = new CrossFileIndex(scanRoot, donorSources);
+                }
+                var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit, donors);
                 long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
                 const long reserve = DiskBudget.Reserve;
                 bool fits = DiskBudget.Fits(free, estimate.AllocationGrowthBytes);
@@ -936,6 +946,8 @@ namespace DepotDownloader
                         PhysicalFreeBytes = volume.FreeBytes,
                         estimate.SamePositionBytes,
                         estimate.DownloadUpperBytes,
+                        estimate.DonorCandidateBytes,
+                        estimate.DonorIndexTruncated,
                         estimate.CompressedUpperBytes,
                         estimate.Files,
                         estimate.Chunks,
@@ -1073,6 +1085,18 @@ namespace DepotDownloader
                 if (Config.LowSpace && oldManifest != null) PatchPlanning.ValidateManifest(oldManifest, depot.DepotId, lastManifestId);
             }
 
+            if (Config.PlanSourceDirectory != null && Config.PlanInstalledDepots.TryGetValue(depot.DepotId, out var installedId) && installedId != depot.ManifestId)
+            {
+                // Old Steam cache is a donor hint only. All candidate bytes are hashed
+                // against the fresh target; missing cache never prevents planning.
+                try
+                {
+                    var imported = SteamLibrary.ImportCached(depot.AppId, depot.DepotId, depot.DepotKey, configDir);
+                    if (imported != null && imported.ManifestGID == installedId) oldManifest = imported;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+                { Console.WriteLine("Old donor manifest unavailable; conservative estimate retained."); }
+            }
             if (Config.CurrentHandoffDigest == null && lastManifestId == depot.ManifestId && oldManifest != null)
             {
                 newManifest = oldManifest;

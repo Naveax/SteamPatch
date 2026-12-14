@@ -426,6 +426,13 @@ namespace DepotDownloader
                 Log("Hedef boyut: " + FormatBytes(total));
                 Log("Yerinde kullanılabilir: " + FormatBytes(reuse));
                 Log("İndirilecek veri üst sınırı: " + FormatBytes(download));
+                if (v.TryGetProperty("DonorCandidateBytes", out var donorValue))
+                {
+                    long donor = donorValue.GetInt64();
+                    if (donor < 0 || donor > download) throw new InvalidDataException("Invalid donor estimate.");
+                    Log("Taşınmış yerel blok adayı: " + FormatBytes(donor));
+                    if (v.GetProperty("DonorIndexTruncated").GetBoolean()) Log("Donör taraması sınırlandı; üst sınır korunuyor.");
+                }
                 Log("Tahmini ek alan: " + FormatBytes(checked(growth + reserve)));
                 Log(v.GetProperty("Fits").GetBoolean() ? "Alan ön kontrolü uygun." : "Alan ön kontrolü yetersiz.");
                 Log("Yalnız analiz; canlı dosya değişmedi.");
