@@ -592,6 +592,11 @@ namespace DepotDownloader
                 if (Config.UpdateCurrentLab)
                     CurrentUpdateReceipt.RequireCompatible(Path.Combine(configPath, CONFIG_DIR), Config.CurrentHandoffBinding, Config.CurrentHandoffDigest);
             }
+            if (Config.PlanSourceDirectory != null)
+            {
+                Config.PlanResolvedTarget = await RefreshCurrentPublicBuild(appId, depotManifestIds.Select(d => d.depotId));
+                Config.PlanExpectedTarget?.RequireSame(Config.PlanResolvedTarget);
+            }
             var infos = new List<DepotDownloadInfo>();
 
             foreach (var (depotId, manifestId) in depotManifestIds)
@@ -884,6 +889,14 @@ namespace DepotDownloader
                         return;
                     }
                 }
+                if (Config.PlanSourceDirectory != null)
+                {
+                    var target = Config.PlanResolvedTarget;
+                    if (depotsToDownload.Any(d => d.depotDownloadInfo.AppId != target.App || d.depotDownloadInfo.Branch != DEFAULT_BRANCH))
+                        throw new InvalidDataException("Installed plan requires direct public depots.");
+                    target.RequireManifests(depotsToDownload.ToDictionary(d => d.depotDownloadInfo.DepotId, d => d.manifest.ManifestGID));
+                    InstalledPlanBinding.Recheck(Config.PlanSourceAcf, Config.PlanOriginalAcf);
+                }
                 var volume = DiskBudget.Query(scanRoot);
                 var estimate = PatchPlanning.Measure(scanRoot, all, Config.PlanOnly, cts.Token, volume.AllocationUnit);
                 long free = DiskBudget.EffectiveFree(volume.FreeBytes, Config.FreeSpaceCapBytes);
@@ -893,6 +906,12 @@ namespace DepotDownloader
                 { AllocationUnit = volume.AllocationUnit, PhysicalFreeBytes = volume.FreeBytes, EffectiveFreeBytes = free, estimate.AllocationGrowthBytes, ReserveBytes = reserve, Fits = fits }));
                 if (Config.PlanOnly)
                 {
+                    if (Config.PlanSourceDirectory != null)
+                    {
+                        var target = Config.PlanResolvedTarget;
+                        target.RequireSame(await RefreshCurrentPublicBuild(target.App, target.DepotIds()).ConfigureAwait(false));
+                        InstalledPlanBinding.Recheck(Config.PlanSourceAcf, Config.PlanOriginalAcf);
+                    }
                     Console.WriteLine("STEAMPATCH_PLAN " + System.Text.Json.JsonSerializer.Serialize(new
                     {
                         Depots = depotsToDownload.Select(d =>
@@ -903,6 +922,11 @@ namespace DepotDownloader
                             return new { info.DepotId, comparison.ManifestId, comparison.InstalledManifestId, comparison.ResolvedBranch, comparison.BranchBuild, comparison.ExplicitManifest, comparison.Status };
                         }).ToArray(),
                         InstalledScan = Config.PlanSourceDirectory != null,
+                        AppId = Config.PlanResolvedTarget?.App,
+                        TargetBuild = Config.PlanResolvedTarget?.Build,
+                        SourceAcfSHA256 = Config.PlanOriginalAcf == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Config.PlanOriginalAcf)),
+                        ReadOnly = true,
+                        MutationAuthorized = false,
                         InstalledBuild = Config.PlanInstalledBuild.ToString(System.Globalization.CultureInfo.InvariantCulture),
                         estimate.TargetBytes,
                         estimate.ExistingBytes,

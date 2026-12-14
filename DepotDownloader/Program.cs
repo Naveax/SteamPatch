@@ -564,6 +564,15 @@ namespace DepotDownloader
                     installedGame = matches[0];
                     LowSpacePatch.GuardPath(installedGame.Directory, "steampatch-probe");
                     ContentDownloader.Config.PlanSourceDirectory = installedGame.Directory;
+                    ContentDownloader.Config.PlanSourceAcf = Path.Combine(installedGame.Library, "steamapps", $"appmanifest_{appId}.acf");
+                    ContentDownloader.Config.PlanOriginalAcf = HandoffCommit.ReadProtected(ContentDownloader.Config.PlanSourceAcf);
+                    InstalledPlanBinding.Validate(ContentDownloader.Config.PlanOriginalAcf, installedGame);
+                    if (HasParameter(args, "-installed-expected-target"))
+                    {
+                        var e = System.Text.Json.JsonSerializer.Deserialize<FixtureBatch.Entry>(GetParameter<string>(args, "-installed-expected-target"));
+                        if (e == null || e.App != appId || e.Depots == null) return 1;
+                        ContentDownloader.Config.PlanExpectedTarget = new PublicBuildBinding(e.App, e.Build, e.Depots);
+                    }
                     ContentDownloader.Config.PlanInstalledBuild = installedGame.BuildId;
                     ContentDownloader.Config.PlanInstalledDepots = installedGame.Depots;
                     Console.WriteLine("Installed app planning: read-only source, metadata stays in the isolated -dir.");
@@ -630,6 +639,12 @@ namespace DepotDownloader
                         Console.Error.WriteLine("Installed planning accepts only depots in the installed app record.");
                         return 1;
                     }
+                }
+                if (planInstalled && (manifestIdList.Count != 0 || depotIdList.Count != installedGame.Depots.Count ||
+                    depotIdList.Distinct().Count() != depotIdList.Count || !string.Equals(branch, ContentDownloader.DEFAULT_BRANCH, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.Error.WriteLine("Installed planning requires the entire current public depot set.");
+                    return 1;
                 }
                 if (manifestIdList.Count > 0)
                 {

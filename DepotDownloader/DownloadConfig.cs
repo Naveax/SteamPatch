@@ -34,6 +34,10 @@ namespace DepotDownloader
         public IReadOnlyDictionary<uint, ulong> PlanInstalledDepots { get; set; }
         public string PlanSourceDirectory { get; set; }
         public ulong PlanInstalledBuild { get; set; }
+        public string PlanSourceAcf { get; set; }
+        public byte[] PlanOriginalAcf { get; set; }
+        public PublicBuildBinding PlanExpectedTarget { get; set; }
+        public PublicBuildBinding PlanResolvedTarget { get; set; }
         public uint SteamSource { get; set; }
 
         public int MaxDownloads { get; set; }

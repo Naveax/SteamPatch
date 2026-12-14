@@ -281,5 +281,11 @@ This example is an anonymously accessible test depot; never execute downloaded p
 - Windows real public CDN fixture app 228980 historical-to-current: manual relocation at effective 65 MiB cap passed, then separate one-command integration and completed rerun passed, including premature restore, ambiguous source/destination and changed target denials. No second payload tree. The one-command integration used available disk space, not an enforced 65 MiB cap.
 - Previous native fallback commit 6333a40 exact CI 49363226445 SUCCESS. Actual live Steam relocation is not enabled or accepted: Steam was running with an unrelated partial ARK transfer and no saved SteamPatch account session. No actual Steam installation mutated.
 
+## Installed low-space plan and desktop analysis
+- Installed planning now binds the actual app/build/depot identity and original ACF bytes, requires the entire installed public depot set, and checks fresh target metadata before and after scanning. The optional expected target rejects a stale authenticated scan. Results remain read-only estimates, not mutation authorization or an atomic snapshot of every source file.
+- Desktop low-space analysis uses the selected real installation with metadata in a disposable temporary directory, reuses a saved session if available, and displays existing same-position bytes, download upper bound and allocation growth plus reserve. Exact result binding and stale result denial tested by desktop smoke.
+- Actual public Steamworks app 228980: build 27272748, eight depots, 182 files, 374 chunks, 262144485 bytes all matched in place, zero payload download estimate, 24576 allocation growth estimate plus 67108864 reserve. Subset planning rejected without changing the source ACF. No actual live update, no game file writes.
+- Previous relocation CI 49367237827 Windows/Linux SUCCESS. New single-file package and desktop/session smoke passed. Live low-space mutation remains disabled.
+
 ## Release gate
 Experimental only. Live Steam appmanifest reconciliation and client acceptance, cross-file cycles involving files being rewritten, real historical build transitions, power-cut/NTFS crash durability, secure credential storage review, comprehensive large-game/OS acceptance, and independent security review are not complete. No production claim. The actual Steam client/game files were not modified.

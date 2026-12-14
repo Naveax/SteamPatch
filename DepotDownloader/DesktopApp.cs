@@ -32,6 +32,10 @@ namespace DepotDownloader
         readonly ProgressBar progress = new();
         readonly Button refresh = new(), scan = new(), copy = new(), cancel = new(), login = new(), forget = new(), updateAll = new();
         readonly CheckBox onlyUpdates = new();
+        readonly Button plan = new();
+        uint planningApp;
+        PublicBuildBinding planningTarget;
+        bool planReceived;
         readonly HashSet<uint> available = new();
         readonly Dictionary<uint, PublicBuildBinding> nativeTargets = new();
         CancellationTokenSource nativeCancellation;
@@ -104,7 +108,31 @@ namespace DepotDownloader
                                 app.HandleLine(record); app.HandleLine(record);
                                 app.HandleLine("STEAMPATCH_UI_SCAN_COMPLETE 2");
                                 if (app.scanComplete || !app.scanProtocolInvalid) throw new InvalidOperationException("Duplicate scan record accepted.");
-                                Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS updateFilter=PASS");
+                                app.planningApp = fixture;
+                                app.planningTarget = new PublicBuildBinding(fixture, 42, new Dictionary<uint, ulong> { { 1004, 123 } });
+                                var planRecord = "STEAMPATCH_PLAN " + JsonSerializer.Serialize(new
+                                {
+                                    AppId = fixture,
+                                    TargetBuild = 42u,
+                                    InstalledScan = true,
+                                    ReadOnly = true,
+                                    MutationAuthorized = false,
+                                    TargetBytes = 1024L,
+                                    SamePositionBytes = 768L,
+                                    DownloadUpperBytes = 256L,
+                                    AllocationGrowthBytes = 0L,
+                                    ReserveBytes = 67108864L,
+                                    Fits = true,
+                                    Depots = new[] { new { DepotId = 1004u, ManifestId = "123" } }
+                                });
+                                app.HandleLine(planRecord);
+                                if (!app.planReceived || !app.journal.Text.Contains("256 B")) throw new InvalidOperationException("Plan result smoke failed.");
+                                app.planReceived = false;
+                                app.planningTarget = new PublicBuildBinding(fixture, 43, new Dictionary<uint, ulong> { { 1004, 123 } });
+                                try { app.HandleLine(planRecord); throw new InvalidOperationException("Stale plan accepted."); }
+                                catch (InvalidDataException) { if (app.planReceived) throw new InvalidOperationException("Stale plan promoted."); }
+                                app.planningApp = 0; app.planningTarget = null;
+                                Console.WriteLine("STEAMPATCH_DESKTOP_SELFTEST_PASS games=" + discovered + " qrProtocol=PASS updateFilter=PASS installedPlan=PASS");
                                 result = 0;
                             }
                             catch (Exception e) { Console.Error.WriteLine(e.Message); }
@@ -178,10 +206,10 @@ namespace DepotDownloader
             games.SelectionChanged += (_, _) => SelectGame();
             body.Controls.Add(games, 0, 0);
 
-            var side = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16), RowCount = 7, ColumnCount = 1 };
+            var side = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16), RowCount = 8, ColumnCount = 1 };
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 73)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); side.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             detail.Dock = DockStyle.Fill; detail.Font = new Font("Segoe UI", 13, FontStyle.Bold); detail.ForeColor = Ink;
             result.Dock = DockStyle.Fill; result.ForeColor = Muted; result.AutoEllipsis = true;
@@ -198,9 +226,12 @@ namespace DepotDownloader
             qrText.Click += (_, _) => { if (qrDialog != null) { if (!qrDialog.Visible) qrDialog.Show(this); qrDialog.Activate(); } };
             journal.Dock = DockStyle.Fill; journal.BackColor = Bg; journal.ForeColor = Ink; journal.ReadOnly = true; journal.BorderStyle = BorderStyle.None; journal.Font = new Font("Consolas", 9);
             activity.Controls.Add(qrText, 0, 0); activity.Controls.Add(journal, 0, 2);
-            side.Controls.Add(activity, 0, 5);
+            Style(plan, "Düşük alan analizi", false);
+            plan.Click += async (_, _) => await PlanAsync();
+            side.Controls.Add(plan, 0, 5);
+            side.Controls.Add(activity, 0, 6);
             var liveNote = new Label { Text = "Steam modu: Steam kendi günceller. Düşük alan motoru henüz kapalı.", Dock = DockStyle.Fill, ForeColor = Muted };
-            side.Controls.Add(liveNote, 0, 6);
+            side.Controls.Add(liveNote, 0, 7);
             body.Controls.Add(side, 1, 0); root.Controls.Add(body, 0, 3);
             var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Padding = new Padding(0, 12, 0, 3) };
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43)); bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
@@ -289,6 +320,7 @@ namespace DepotDownloader
             result.Text = g == null ? "" : observations.TryGetValue(g.AppId, out var s) ? s : "Build " + g.BuildId + "  |  " + g.Branch;
             try { free.Text = g == null ? "—" : FormatBytes(DiskBudget.Query(g.Directory).FreeBytes); } catch { free.Text = "—"; }
             scan.Enabled = !busy && inventory.Count > 0;
+            plan.Enabled = !busy && g != null && g.Depots.Count > 0 && g.Branch == "public";
             copy.Enabled = !busy && scanComplete && g != null && nativeTargets.ContainsKey(g.AppId); updateAll.Enabled = !busy && scanComplete && nativeTargets.Count > 0; login.Enabled = !busy; forget.Enabled = !busy && DesktopSession.Exists; onlyUpdates.Enabled = !busy;
             refresh.Enabled = !busy; search.Enabled = !busy; games.Enabled = !busy;
         }
@@ -371,6 +403,34 @@ namespace DepotDownloader
             }
             if (line == "STEAMPATCH_UI_AUTH_OK") { HideQr(); status.Text = "Hesap onaylandı"; accountStatus.Text = DesktopSession.Exists ? "Bağlı" : "Onaylandı"; Log("Steam oturumu onaylandı."); return; }
 
+            if (line.StartsWith("STEAMPATCH_PLAN ", StringComparison.Ordinal))
+            {
+                if (planningApp == 0 || planReceived) throw new InvalidDataException("Unexpected plan result.");
+                using var doc = JsonDocument.Parse(line["STEAMPATCH_PLAN ".Length..]);
+                var v = doc.RootElement;
+                if (v.GetProperty("AppId").GetUInt32() != planningApp || !v.GetProperty("InstalledScan").GetBoolean() ||
+                    !v.GetProperty("ReadOnly").GetBoolean() || v.GetProperty("MutationAuthorized").GetBoolean())
+                    throw new InvalidDataException("Invalid installed plan result.");
+                long total = v.GetProperty("TargetBytes").GetInt64(), reuse = v.GetProperty("SamePositionBytes").GetInt64(),
+                    download = v.GetProperty("DownloadUpperBytes").GetInt64(), growth = v.GetProperty("AllocationGrowthBytes").GetInt64(),
+                    reserve = v.GetProperty("ReserveBytes").GetInt64();
+                var manifests = new Dictionary<uint, ulong>();
+                foreach (var depot in v.GetProperty("Depots").EnumerateArray())
+                    if (!ulong.TryParse(depot.GetProperty("ManifestId").GetString(), out var gid) ||
+                       !manifests.TryAdd(depot.GetProperty("DepotId").GetUInt32(), gid))
+                        throw new InvalidDataException("Invalid plan depot.");
+                var target = new PublicBuildBinding(planningApp, v.GetProperty("TargetBuild").GetUInt32(), manifests);
+                planningTarget?.RequireSame(target);
+                if (total < 0 || reuse < 0 || reuse > total || download != total - reuse || growth < 0 || reserve < 0)
+                    throw new InvalidDataException("Invalid plan counters.");
+                Log("Hedef boyut: " + FormatBytes(total));
+                Log("Yerinde kullanılabilir: " + FormatBytes(reuse));
+                Log("İndirilecek veri üst sınırı: " + FormatBytes(download));
+                Log("Tahmini ek alan: " + FormatBytes(checked(growth + reserve)));
+                Log(v.GetProperty("Fits").GetBoolean() ? "Alan ön kontrolü uygun." : "Alan ön kontrolü yetersiz.");
+                Log("Yalnız analiz; canlı dosya değişmedi.");
+                planReceived = true; return;
+            }
             if (line.StartsWith("STEAMPATCH_COPY ", StringComparison.Ordinal)) { Log("İzole oyun kopyası doğrulandı."); return; }
             if (line.StartsWith("STEAMPATCH_OVERLAY ", StringComparison.Ordinal)) { Log("Depot çakışmaları doğrulandı."); return; }
             if (line.StartsWith("STEAMPATCH_SPACE ", StringComparison.Ordinal)) { Log("Disk alanı kontrol edildi."); return; }
@@ -398,7 +458,8 @@ namespace DepotDownloader
                 throw new InvalidOperationException("SteamPatch.exe üzerinden başlatın.");
             info.ArgumentList.Add("--desktop-worker");
             var argv = args.ToArray();
-            if (argv.Length > 0 && argv[0] is "--desktop-login" or "--desktop-scan" or "--desktop-scan-login" or "--desktop-forget")
+            if (argv.Length > 0 && (argv[0] is "--desktop-login" or "--desktop-scan" or "--desktop-scan-login" or "--desktop-forget" ||
+                (argv.Contains("-plan-installed") && DesktopSession.Exists)))
                 info.ArgumentList.Add("--desktop-session");
             foreach (var arg in argv) info.ArgumentList.Add(arg);
             using var p = new Process { StartInfo = info };
@@ -445,6 +506,37 @@ namespace DepotDownloader
                 if (await ExecuteAsync([logout ? "--desktop-forget" : "--desktop-login"], Path.GetTempPath()) != 0) throw new InvalidOperationException("Hesap işlemi başarısız.");
                 accountStatus.Text = logout ? "Giriş yapılmadı" : "Bağlı";
                 if (logout) { observations.Clear(); available.Clear(); nativeTargets.Clear(); scanComplete = false; onlyUpdates.Checked = false; updates.Text = "—"; }
+            });
+        }
+
+        async Task PlanAsync()
+        {
+            var game = Selected;
+            if (game == null || busy) return;
+            await RunOperation(async () =>
+            {
+                string temp = Path.Combine(Path.GetTempPath(), "SteamPatch-plan-" + Guid.NewGuid().ToString("N"));
+                LowSpacePatch.GuardMetadata(temp);
+                Directory.CreateDirectory(temp);
+                try
+                {
+                    using (File.Open(Path.Combine(temp, ".steampatch-lab"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                    planningApp = game.AppId; planReceived = false;
+                    nativeTargets.TryGetValue(game.AppId, out planningTarget);
+                    var args = new List<string> { "-app", game.AppId.ToString(), "-dir", temp, "-plan-installed" };
+                    if (planningTarget != null)
+                    {
+                        var e = new FixtureBatch.Entry("", planningTarget.App, planningTarget.Build, "",
+                            planningTarget.DepotIds().ToDictionary(id => id, id => planningTarget.ManifestFor(id)));
+                        args.Add("-installed-expected-target"); args.Add(JsonSerializer.Serialize(e));
+                    }
+                    if (await ExecuteAsync(args, temp) != 0 || !planReceived) throw new InvalidOperationException("Alan analizi tamamlanamadı. Gerekirse Steam hesabına bağlanın.");
+                }
+                finally
+                {
+                    planningApp = 0; planningTarget = null;
+                    if (Directory.Exists(temp)) Directory.Delete(temp, true);
+                }
             });
         }
 
